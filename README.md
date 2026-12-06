@@ -34,6 +34,7 @@ writes it to an audit log.
 - [Security model](#security-model)
 - [Coming from amp-sudo](#coming-from-amp-sudo)
 - [Development](#development)
+- [License](#license)
 
 ## Install
 
@@ -394,3 +395,7 @@ hash binding, signed decisions, replay, tampering), expiry of requests,
 sessions and one-shot grants, run-once, per-caller scoping, the Tailscale
 identity against a forged process tree, and that nothing happens without an
 audit entry.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
