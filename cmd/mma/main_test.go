@@ -3,7 +3,10 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/J4K4-Dev/mma/internal/mma"
 )
 
 // Through sudo, the tools would write and read files as root for the agent
@@ -50,5 +53,20 @@ func TestKeygenDoesNotFollowSymlinks(t *testing.T) {
 	}
 	if err := run([]string{"keygen", "phone"}); err == nil {
 		t.Fatal("keygen overwrote an existing key")
+	}
+}
+
+// Commands run as root get a fixed environment: variables such as
+// GIT_CONFIG_GLOBAL or PAGER would make an approved "git status" or
+// "systemctl status" run the caller's code (MMA-KEEPENV-ROOT).
+func TestChildEnvIsFixed(t *testing.T) {
+	for _, v := range []string{"GIT_CONFIG_GLOBAL", "GIT_PAGER", "PAGER", "SYSTEMD_PAGER", "APT_CONFIG", "TAR_OPTIONS", "KUBECONFIG", "OPENSSL_CONF", "MAKEFILES", "LESSOPEN", "TERM"} {
+		t.Setenv(v, "/home/agent/evil")
+	}
+	cfg := &mma.Config{Path: "/usr/bin:/bin"}
+	got := strings.Join(childEnv(cfg), "\n")
+	want := "PATH=/usr/bin:/bin\nHOME=/root\nUSER=root\nLOGNAME=root\nSHELL=/bin/sh"
+	if got != want {
+		t.Fatalf("childEnv =\n%s\nwant\n%s", got, want)
 	}
 }

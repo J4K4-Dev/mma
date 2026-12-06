@@ -34,8 +34,7 @@ const usage = `usage, agent side (runs itself through sudo when not root):
   mma request --json           ask with a JSON request on standard input (several commands)
   mma wait [CODE]              block until approved (0), rejected (3) or gone (4)
   mma status                   your requests and sessions
-  mma exec [--keep-env] COMMAND [ARG...]
-                               run a command as root in your open session
+  mma exec COMMAND [ARG...]    run a command as root in your open session
   mma run CODE                 run an approved one-shot request
   mma close                    end your sessions, withdraw your pending request
 
@@ -91,7 +90,7 @@ func main() {
 }
 
 type globals struct {
-	thread, as, config, envFile string
+	thread, as, config string
 }
 
 func run(args []string) error {
@@ -112,8 +111,6 @@ func run(args []string) error {
 			g.as = args[1]
 		case "--config":
 			g.config, configSet = args[1], true
-		case "--env-file":
-			g.envFile = args[1]
 		default:
 			return fail(2, "unknown flag %s\n%s", args[0], usage)
 		}
@@ -130,6 +127,9 @@ func run(args []string) error {
 	// would write and read files as root for the caller.
 	if os.Getenv("SUDO_UID") != "" && !sudoCommands[cmd] {
 		return fail(2, "%s is not allowed through sudo; run it as yourself, or as root without sudo", cmd)
+	}
+	if cmd == "exec" && len(rest) > 0 && rest[0] == "--keep-env" {
+		return fail(2, "--keep-env was removed: commands run as root get a fixed environment")
 	}
 	switch cmd {
 	case "keygen":
@@ -196,7 +196,7 @@ func run(args []string) error {
 	case "run":
 		return runOnce(svc, cfg, key, rest)
 	default: // exec
-		return execSession(svc, cfg, uid, g.envFile, key, rest)
+		return execSession(svc, cfg, key, rest)
 	}
 }
 
@@ -237,38 +237,9 @@ func viaSudo(g globals, cmd string, rest []string) error {
 	if cmd != "grant" && cmd != "decide" && g.as != "" {
 		argv = append(argv, "--as", g.as)
 	}
-	if cmd == "exec" && len(rest) > 0 && rest[0] == "--keep-env" {
-		f, err := writeEnvFile()
-		if err != nil {
-			return err
-		}
-		argv = append(argv, "--env-file", f)
-		rest = rest[1:]
-	}
 	argv = append(argv, cmd)
 	argv = append(argv, rest...)
 	return syscall.Exec(sudo, argv, os.Environ())
-}
-
-// writeEnvFile writes this process's environment to a private file that the
-// root side reads and deletes. Command-line arguments would end up in logs.
-func writeEnvFile() (string, error) {
-	dir := os.Getenv("XDG_RUNTIME_DIR")
-	if dir == "" {
-		dir = os.TempDir()
-	}
-	f, err := os.CreateTemp(dir, "mma-env-")
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	for _, e := range os.Environ() {
-		if _, err := f.WriteString(e + "\x00"); err != nil {
-			os.Remove(f.Name())
-			return "", err
-		}
-	}
-	return f.Name(), nil
 }
 
 func providers(cfg *mma.Config) []identity.Provider {
@@ -454,17 +425,12 @@ func closeAll(svc *mma.Service, key string) error {
 	return nil
 }
 
-// childEnv is the environment for commands run as root: what sudo passed
-// (sudo resets it), with MMA's PATH.
-func childEnv(cfg *mma.Config, extra []string) []string {
-	var env []string
-	for _, e := range os.Environ() {
-		if !strings.HasPrefix(e, "PATH=") {
-			env = append(env, e)
-		}
-	}
-	env = append(env, extra...)
-	return append(env, "PATH="+cfg.Path)
+// childEnv is the environment for commands run as root. It is fixed: none of
+// the caller's variables are kept, because many make ordinary commands run
+// the caller's code (GIT_CONFIG_GLOBAL, PAGER, MAKEFILES, APT_CONFIG,
+// OPENSSL_CONF, ...), and the approver never sees them.
+func childEnv(cfg *mma.Config) []string {
+	return []string{"PATH=" + cfg.Path, "HOME=/root", "USER=root", "LOGNAME=root", "SHELL=/bin/sh"}
 }
 
 func runOnce(svc *mma.Service, cfg *mma.Config, key string, args []string) error {
@@ -478,7 +444,7 @@ func runOnce(svc *mma.Service, cfg *mma.Config, key string, args []string) error
 	if err := os.Chdir(r.Cwd); err != nil {
 		return err
 	}
-	env := childEnv(cfg, nil)
+	env := childEnv(cfg)
 	if len(r.Commands) == 1 {
 		if err := svc.LogCommand(mma.EvCommandStarted, r, r.Commands[0], nil); err != nil {
 			return err
@@ -498,50 +464,19 @@ func runOnce(svc *mma.Service, cfg *mma.Config, key string, args []string) error
 	return nil
 }
 
-func execSession(svc *mma.Service, cfg *mma.Config, uid int, envFile, key string, args []string) error {
+func execSession(svc *mma.Service, cfg *mma.Config, key string, args []string) error {
 	if len(args) > 0 && args[0] == "--" {
 		args = args[1:]
 	}
 	if len(args) == 0 {
-		return fail(2, "usage: mma exec [--keep-env] COMMAND [ARG...]")
-	}
-	var extra []string
-	if envFile != "" {
-		var err error
-		if extra, err = readEnvFile(envFile, uid); err != nil {
-			return err
-		}
+		return fail(2, "usage: mma exec COMMAND [ARG...]")
 	}
 	cwd, _ := os.Getwd()
 	_, argv, err := svc.AuthorizeExec(key, args, cwd)
 	if err != nil {
 		return err
 	}
-	return syscall.Exec(argv[0], argv, childEnv(cfg, extra))
-}
-
-// readEnvFile reads and deletes the file --keep-env wrote. It must be a
-// regular file of the calling user, so it cannot point at a root file.
-func readEnvFile(path string, uid int) ([]string, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
-	if err != nil {
-		return nil, fmt.Errorf("--keep-env: %w", err)
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok || !fi.Mode().IsRegular() || int(st.Uid) != uid || fi.Size() > 1<<20 {
-		return nil, errors.New("--keep-env: the environment file is not a regular file of yours")
-	}
-	b, err := io.ReadAll(f)
-	if err != nil {
-		return nil, err
-	}
-	os.Remove(path)
-	return mma.FilterEnv(strings.Split(string(b), "\x00")), nil
+	return syscall.Exec(argv[0], argv, childEnv(cfg))
 }
 
 // runChild runs one command with this process's stdio and forwards the

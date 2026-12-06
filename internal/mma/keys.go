@@ -31,39 +31,3 @@ func LoadPrivateKey(path string) (ed25519.PrivateKey, error) {
 	}
 	return ed25519.NewKeyFromSeed(seed), nil
 }
-
-// FilterEnv keeps well-formed NAME=value entries and drops the variables
-// that decide how programs are found or loaded and who they run as.
-func FilterEnv(entries []string) []string {
-	var out []string
-	for _, e := range entries {
-		name, _, ok := strings.Cut(e, "=")
-		if !ok || !envNameOK(name) {
-			continue
-		}
-		switch {
-		case name == "PATH", name == "HOME", name == "USER", name == "LOGNAME", name == "SHELL",
-			name == "PWD", name == "OLDPWD", name == "IFS", name == "ENV", name == "BASH_ENV",
-			name == "CDPATH", name == "GLOBIGNORE", name == "PS4", name == "SHELLOPTS", name == "BASHOPTS",
-			name == "PYTHONPATH", name == "PYTHONSTARTUP", name == "PERL5LIB", name == "PERL5OPT",
-			name == "RUBYLIB", name == "RUBYOPT", name == "NODE_OPTIONS", name == "GCONV_PATH",
-			strings.HasPrefix(name, "SUDO_"), strings.HasPrefix(name, "LD_"),
-			strings.HasPrefix(name, "BASH_FUNC_"), strings.HasPrefix(name, "MMA_"):
-			continue
-		}
-		out = append(out, e)
-	}
-	return out
-}
-
-func envNameOK(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i, c := range s {
-		if !(c == '_' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || i > 0 && c >= '0' && c <= '9') {
-			return false
-		}
-	}
-	return true
-}

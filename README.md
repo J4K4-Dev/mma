@@ -103,7 +103,7 @@ echo '{"kind":"once","label":"Rotate logs","commands":[["logrotate","-f","/etc/l
 | `mma request --json` | Ask with a JSON request on stdin: `{"kind":"session"\|"once","label":…,"minutes":…,"allow":[[…]],"commands":[[…]]}`. |
 | `mma wait [CODE]` | Block until the request is approved (exit 0), rejected (3) or gone (4: expired, withdrawn, ended). Without a code: the pending request, else the newest. |
 | `mma status` | The caller's requests and sessions, with what each session allows. |
-| `mma exec [--keep-env] COMMAND [ARG...]` | Run a command as root in an open session (`exec`, so stdio, TTY, signals and exit code are the command's). Exit 77 when no session allows it. |
+| `mma exec COMMAND [ARG...]` | Run a command as root in an open session (`exec`, so stdio, TTY, signals and exit code are the command's). Exit 77 when no session allows it. |
 | `mma run CODE` | Run an approved one-shot request. It is marked used before it starts; one command is `exec`ed, several run in order and stop at the first failure, with its exit code. |
 | `mma close` | End the caller's sessions and approved one-shot requests and withdraw its pending request. Needs no approval. |
 
@@ -112,11 +112,11 @@ Program names are resolved with MMA's own `path` setting, never the caller's
 `PATH`, and symlinks are resolved; the approver sees the real file's absolute
 path.
 
-`--keep-env` hands the caller's environment to the command (sudo drops it), for
-tools that configure child processes through variables. It goes through a
-private file that only the caller's user may own, and drops `PATH`, `HOME`,
-`LD_*`, `SUDO_*`, `BASH_FUNC_*` and other variables that change how programs are
-found or loaded.
+Commands run as root get a fixed environment: `PATH` (MMA's `path`),
+`HOME=/root`, `USER` and `LOGNAME=root`, `SHELL=/bin/sh`. Nothing of the
+caller's environment is kept, because variables such as `GIT_CONFIG_GLOBAL`,
+`PAGER`, `MAKEFILES` or `APT_CONFIG` make ordinary commands run the caller's
+code, and the approver would not see them. The old `--keep-env` is refused.
 
 Global flags go before the subcommand: `--thread T-…` (default
 `$AMP_THREAD_ID` or `$AMP_CURRENT_THREAD_ID`) and `--as NAME` (default
@@ -363,6 +363,8 @@ What MMA guarantees:
   example `systemctl reboot`, not `reboot`).
 - **Patterns match argv, not shell strings.** Wildcards never match options
   unless the pattern says so.
+- **The environment is fixed.** Commands run as root never see the caller's
+  environment variables.
 - **Fail closed.** Nothing is created, decided or run unless its audit log entry
   was written and synced first. Configuration, approver keys and the audit log
   must be root's.
@@ -391,7 +393,7 @@ What it does not:
 | `amp-sudo request 5 REASON` | `mma session -m 5 LABEL` (optionally `--allow …`) |
 | `amp-sudo wait` (0/3/4) | `mma wait` (0/3/4) |
 | `amp-sudo status`, `close` | `mma status`, `mma close` |
-| `amp-sudo [--keep-env] CMD` | `mma exec [--keep-env] CMD` |
+| `amp-sudo [--keep-env] CMD` | `mma exec CMD` (no `--keep-env`: the environment is fixed) |
 | `amp-grant`, `ok`, `no`, `revoke`, `log` | `mma grant`, `ok`, `no`, `revoke`, `log` |
 | `amp-ro`, `amp-do` fixed actions | a scoped session (`--allow 'docker logs --tail=* *'`) or a one-shot request |
 | orb detection in `amp-sudo-root` | `identity = ["tailscale", …]` with `amp_thread_hostname` |

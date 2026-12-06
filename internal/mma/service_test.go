@@ -467,13 +467,6 @@ func TestCheckApprover(t *testing.T) {
 	}
 }
 
-func TestFilterEnv(t *testing.T) {
-	got := FilterEnv([]string{"DOCKER_HOST=unix:///x", "LD_PRELOAD=/tmp/x.so", "PATH=/tmp", "BASH_FUNC_x%%=() { id; }", "SUDO_UID=0", "1BAD=x", "noequals", "MMA_X=1", ""})
-	if len(got) != 1 || got[0] != "DOCKER_HOST=unix:///x" {
-		t.Fatalf("FilterEnv = %q", got)
-	}
-}
-
 func TestAuditFailureStops(t *testing.T) {
 	e := newEnv(t)
 	e.svc.Audit.Path = filepath.Join(t.TempDir(), "missing", "audit.log")
