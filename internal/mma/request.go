@@ -187,9 +187,12 @@ func CheckLabel(s string) error {
 	return nil
 }
 
-// ResolveProgram turns a program name into the absolute path that runs: a
-// bare name is looked up in path (MMA's own, never the caller's), an
-// absolute path is taken as it is. Relative paths with a slash are refused.
+// ResolveProgram turns a program name into the absolute path of the file that
+// runs: a bare name is looked up in path (MMA's own, never the caller's), an
+// absolute path is taken as it is, and symlinks are then resolved, so the
+// approver sees, the hash covers and MMA executes the real file. Relative
+// paths with a slash are refused, and so are paths under /proc and /dev,
+// whose links point at the caller's files.
 func ResolveProgram(name, path string) (string, error) {
 	if name == "" {
 		return "", invalid("empty program name")
@@ -198,11 +201,7 @@ func ResolveProgram(name, path string) (string, error) {
 		if !filepath.IsAbs(name) {
 			return "", invalid("program %q: use a bare name or an absolute path", name)
 		}
-		clean := filepath.Clean(name)
-		if !isExecutable(clean) {
-			return "", invalid("program %s does not exist or is not executable", clean)
-		}
-		return clean, nil
+		return resolveFile(filepath.Clean(name))
 	}
 	for _, dir := range filepath.SplitList(path) {
 		if !filepath.IsAbs(dir) {
@@ -210,10 +209,24 @@ func ResolveProgram(name, path string) (string, error) {
 		}
 		p := filepath.Join(dir, name)
 		if isExecutable(p) {
-			return p, nil
+			return resolveFile(p)
 		}
 	}
 	return "", invalid("program %q not found in %s", name, path)
+}
+
+func resolveFile(p string) (string, error) {
+	if pseudoPath(p) {
+		return "", invalid("program %s is under /proc or /dev", p)
+	}
+	real, err := filepath.EvalSymlinks(p)
+	if err != nil || !isExecutable(real) {
+		return "", invalid("program %s does not exist or is not executable", p)
+	}
+	if pseudoPath(real) {
+		return "", invalid("program %s resolves to %s, under /proc or /dev", p, real)
+	}
+	return real, nil
 }
 
 func isExecutable(p string) bool {

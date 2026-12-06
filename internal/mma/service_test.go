@@ -484,3 +484,43 @@ func TestAuditFailureStops(t *testing.T) {
 		t.Fatalf("request on record without an audit entry: %v", rs)
 	}
 }
+
+// A root-owned symlink must not vouch for the file it points at
+// (MMA-PROG-SYMLINK): /dev/stdin and /proc/self/fd/0 are root's links to the
+// caller's standard input.
+func TestCheckTrustedResolvesLinks(t *testing.T) {
+	if err := CheckTrusted("/dev/stdin"); err == nil {
+		t.Error("/dev/stdin passed as trusted")
+	}
+	// /proc/self/fd is owned by the process's user; accept it as well, so
+	// that only the link check can refuse the path when not run as root.
+	me := uint32(os.Getuid())
+	if err := checkTrusted("/proc/self/fd/0", func(uid uint32) bool { return uid == 0 || uid == me }); err == nil {
+		t.Error("/proc/self/fd/0 passed as trusted")
+	}
+	if err := CheckTrusted("/usr/bin/env"); err != nil {
+		t.Errorf("a root program refused: %v", err)
+	}
+}
+
+// The approver sees, the hash covers and MMA runs the real file behind a
+// symlink, not the link.
+func TestProgramSymlinkResolved(t *testing.T) {
+	e := newEnv(t)
+	if err := os.Symlink(e.path("docker"), e.path("link")); err != nil {
+		t.Fatal(err)
+	}
+	r := e.create(NewRequest{Kind: Once, Label: "x", Commands: [][]string{{"link", "ps"}}})
+	if got := r.Commands[0][0]; got != e.path("docker") {
+		t.Fatalf("program stored as %q, want the link's target", got)
+	}
+	s := e.create(NewRequest{Kind: Session, Label: "x", Allow: [][]string{{e.path("link"), "ps"}}})
+	if got := s.Allow[0][0]; got != e.path("docker") {
+		t.Fatalf("pattern program stored as %q, want the link's target", got)
+	}
+	for _, prog := range []string{"/proc/self/fd/0", "/dev/stdin", "/proc/self/exe"} {
+		if _, err := e.svc.Create(e.agent, NewRequest{Kind: Once, Label: "x", Commands: [][]string{{prog}}, Cwd: "/"}); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: got %v, want ErrInvalid", prog, err)
+		}
+	}
+}

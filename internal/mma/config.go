@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -193,17 +194,56 @@ func LoadConfig(path string) (*Config, error) {
 
 // CheckTrusted refuses a path that someone other than root could change: the
 // path and every directory above it must be owned by root and not writable by
-// group or others. A missing path is fine; its parents are still checked.
+// group or others, both as written and after resolving symlinks, so a
+// root-owned link cannot point at a file of the caller. Paths under /proc and
+// /dev are refused: their links, such as /proc/self/fd/0 and /dev/stdin, are
+// root's but point at the caller's files. A missing path is fine; its parents
+// are still checked, and a dangling symlink is refused.
 func CheckTrusted(path string) error {
+	return checkTrusted(path, func(uid uint32) bool { return uid == 0 })
+}
+
+func checkTrusted(path string, trustedOwner func(uint32) bool) error {
 	p, err := filepath.Abs(path)
 	if err != nil {
 		return err
 	}
+	if pseudoPath(p) {
+		return fmt.Errorf("%s is under /proc or /dev", p)
+	}
+	if err := checkChain(p, trustedOwner); err != nil {
+		return err
+	}
+	real, err := resolveExisting(p)
+	if err != nil {
+		return err
+	}
+	if pseudoPath(real) {
+		return fmt.Errorf("%s resolves to %s, under /proc or /dev", p, real)
+	}
+	if real == p {
+		return nil
+	}
+	return checkChain(real, trustedOwner)
+}
+
+// pseudoPath reports whether p is under /proc or /dev.
+func pseudoPath(p string) bool {
+	for _, d := range []string{"/proc", "/dev"} {
+		if p == d || strings.HasPrefix(p, d+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// checkChain checks p and every directory above it, as written.
+func checkChain(p string, trustedOwner func(uint32) bool) error {
 	for {
 		fi, err := os.Lstat(p)
 		if err == nil {
 			st, ok := fi.Sys().(*syscall.Stat_t)
-			if !ok || st.Uid != 0 {
+			if !ok || !trustedOwner(st.Uid) {
 				return fmt.Errorf("%s is not owned by root", p)
 			}
 			if fi.Mode().Perm()&0o022 != 0 && fi.Mode()&os.ModeSymlink == 0 {
@@ -218,4 +258,28 @@ func CheckTrusted(path string) error {
 		}
 		p = parent
 	}
+}
+
+// resolveExisting resolves the symlinks of p as far as it exists: the
+// existing part is resolved and the missing rest appended.
+func resolveExisting(p string) (string, error) {
+	real, err := filepath.EvalSymlinks(p)
+	if err == nil {
+		return real, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if _, err := os.Lstat(p); err == nil {
+		return "", fmt.Errorf("%s is a symlink to a missing file", p)
+	}
+	parent := filepath.Dir(p)
+	if parent == p {
+		return p, nil
+	}
+	rp, err := resolveExisting(parent)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(rp, filepath.Base(p)), nil
 }

@@ -109,7 +109,8 @@ echo '{"kind":"once","label":"Rotate logs","commands":[["logrotate","-f","/etc/l
 
 Each caller has at most one pending request; a new one withdraws the previous.
 Program names are resolved with MMA's own `path` setting, never the caller's
-`PATH`, and the approver sees the resolved absolute path.
+`PATH`, and symlinks are resolved; the approver sees the real file's absolute
+path.
 
 `--keep-env` hands the caller's environment to the command (sudo drops it), for
 tools that configure child processes through variables. It goes through a
@@ -352,8 +353,14 @@ What MMA guarantees:
   not on a terminal. One-shot requests run exactly the approved argv, in the
   approved directory, once.
 - **Programs can't change after approval.** Programs of patterns and one-shot
-  commands must be root-owned and not writable by group or others, along the
-  whole path; scoped sessions check again before each command.
+  commands are resolved to the real file behind any symlink; that path is what
+  the approver sees, what the hash covers and what runs. It must be root-owned
+  and not writable by group or others, along the whole path as written and as
+  resolved; scoped sessions check again before each command. Paths under
+  `/proc` and `/dev` (such as `/proc/self/fd/0` or `/dev/stdin`, root's links to
+  the caller's files) are refused. A program reached through a symlink runs
+  under its target's name, so name multi-call programs by their target (for
+  example `systemctl reboot`, not `reboot`).
 - **Patterns match argv, not shell strings.** Wildcards never match options
   unless the pattern says so.
 - **Fail closed.** Nothing is created, decided or run unless its audit log entry
