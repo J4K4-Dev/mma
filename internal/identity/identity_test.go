@@ -143,7 +143,7 @@ func TestDeclared(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(id.String(), "(self-declared)") || !strings.Contains(id.Full(), "label~=deploy-bot") || id.Key() != "uid=1001" {
+	if !strings.Contains(id.String(), "(self-declared)") || id.Key() != "uid=1001" {
 		t.Fatalf("self-declared values not marked: %s / %s", id.String(), id.Key())
 	}
 	for _, bad := range []map[string]string{{"label": "-x"}, {"label": "a b"}, {"amp-thread": "T-nope"}} {

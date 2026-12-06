@@ -45,18 +45,6 @@ func (id Identity) Key() string {
 	return strings.Join(parts, " ")
 }
 
-// Full is Key plus the self-declared values, written "kind~=value". It tells
-// requests of one key apart for convenience, never for authorization.
-func (id Identity) Full() string {
-	parts := []string{id.Key()}
-	for _, a := range id.Attrs {
-		if !a.Verified {
-			parts = append(parts, a.Kind+"~="+a.Value)
-		}
-	}
-	return strings.Join(parts, " ")
-}
-
 // String is the identity for people: the key plus which values are self-declared.
 func (id Identity) String() string {
 	parts := []string{"user " + id.User}

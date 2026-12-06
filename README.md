@@ -254,7 +254,7 @@ sees, uses, runs and closes the same requests and sessions, whatever thread it
 claims to be. To keep agents apart, give each its own Unix user, or use a
 verified provider (`tailscale` with one device per agent, or `unit`).
 Self-declared attributes are labels: they are shown to the approver, marked as
-such, and only decide which pending request a new one replaces.
+such, and never give a caller more than one pending request.
 
 New providers implement `identity.Provider` (`Name()` and
 `Identify(Caller, *Identity) error`) in [`internal/identity`](internal/identity).

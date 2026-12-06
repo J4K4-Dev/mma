@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -569,13 +570,14 @@ func TestSelfDeclaredIsNotIdentity(t *testing.T) {
 	if _, _, err := e.svc.AuthorizeExec(verified.Key(), []string{"docker", "ps"}, "/"); !errors.Is(err, ErrNoSession) {
 		t.Fatalf("a verified caller used an unverified caller's session: %v", err)
 	}
-	// A new request withdraws only the pending request with the same
-	// declared values, so two threads of one user can each have one.
-	a := e.create(NewRequest{Kind: Session, Label: "a"})
-	e.agent = spoof
-	e.create(NewRequest{Kind: Session, Label: "b"})
-	if got, _ := e.svc.Get(a.Code); got.Status != Pending {
-		t.Fatalf("another thread's pending request is %s", got.Status)
+	// Declaring other values does not give a caller more pending requests:
+	// it cannot fill max_pending and lock other callers out.
+	for i := 0; i < e.svc.Cfg.MaxPending+1; i++ {
+		e.agent.Attrs = []identity.Attr{{Kind: "label", Value: fmt.Sprintf("bot%d", i)}}
+		e.create(NewRequest{Kind: Session, Label: "x"})
+	}
+	if _, err := e.svc.Create(verified, NewRequest{Kind: Session, Label: "x", Cwd: "/"}); err != nil {
+		t.Fatalf("another caller locked out: %v", err)
 	}
 }
 
