@@ -47,7 +47,7 @@ func tailscale(root string) Tailscale {
 			case "100.9.9.9":
 				return Peer{StableID: "nLAPTOP1CNTRL", Hostname: "laptop"}, nil
 			case "100.8.8.8": // another device that calls itself laptop
-				return Peer{StableID: "nLAPTOP2CNTRL", Hostname: "laptop"}, nil
+				return Peer{StableID: "node-laptop_2", Hostname: "laptop"}, nil
 			}
 			return Peer{}, fmt.Errorf("no peer %s", ip)
 		},

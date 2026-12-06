@@ -121,6 +121,8 @@ func TestWarnings(t *testing.T) {
 		"/usr/bin/pip install .",
 		"/usr/bin/cargo build",
 		"/usr/bin/go generate",
+		"/usr/bin/dotnet build",
+		"/usr/bin/deno task build",
 	}
 	for _, s := range warn {
 		if w := Warnings(Parse(s)); len(w) == 0 {

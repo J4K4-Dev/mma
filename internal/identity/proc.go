@@ -137,7 +137,9 @@ func (Tailscale) Name() string { return "tailscale" }
 
 var hostRE = regexp.MustCompile(`[^A-Za-z0-9.-]`)
 
-var stableIDRE = regexp.MustCompile(`^[A-Za-z0-9]{1,64}$`)
+// stableIDRE accepts tailscale's opaque node IDs ("nXXXXCNTRL", "node-abcd")
+// and refuses what would break the key: spaces, "=", control characters.
+var stableIDRE = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 
 // Peer is what tailscaled says about a peer: its node's stable ID and the
 // host name the peer reports.

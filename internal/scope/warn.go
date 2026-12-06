@@ -31,7 +31,8 @@ var rootWithWildcards = set(
 // (Makefile, .git/config hooks, package.json scripts, setup.py, build.rs,
 // go generate, ...), so even fixed arguments run the caller's files as root.
 var cwdCode = set("make", "gmake", "git", "npm", "npx", "yarn", "pnpm", "bun", "pip", "pip3", "cargo", "go",
-	"composer", "bundle", "rake", "mvn", "gradle", "ant", "cmake", "ninja", "meson", "just", "task")
+	"composer", "bundle", "rake", "mvn", "gradle", "ant", "cmake", "ninja", "meson", "just", "task",
+	"dotnet", "bazel", "bazelisk", "deno", "mix", "sbt", "poetry", "pipenv", "uv", "tox", "nox")
 
 // Container runtimes: these subcommands are root on the host
 // (docker run -v /:/host --privileged, docker exec, docker cp, ...).
