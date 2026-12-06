@@ -58,9 +58,12 @@ visudo -c
 ```
 
 Keep the default `env_reset`, and never add `SETENV` or `env_keep` to this entry:
-MMA uses the `SUDO_UID` that sudo sets to tell the agent from an approver. The
-entry lets the agent reach every `mma` subcommand on purpose; approver commands
-refuse it themselves (see [Security model](#security-model)).
+MMA uses the `SUDO_UID` that sudo sets to tell the agent from an approver.
+Through sudo, MMA runs only the agent's subcommands (`session`, `once`,
+`request`, `wait`, `status`, `exec`, `run`, `close`) and the approver's `grant`
+and `decide`, which check the caller themselves (see
+[Security model](#security-model)). `keygen`, `sign` and `check-config` refuse
+to run through sudo.
 
 Optionally write `/etc/mma/config.toml`; without it MMA uses the defaults. See
 [`examples/config.toml`](examples/config.toml) and check it with
@@ -310,7 +313,7 @@ approves exactly one request as it was shown and cannot be replayed on another.
 Set up a key:
 
 ```sh
-mma keygen phone                 # writes phone.key (private) and phone.pub
+mma keygen phone                 # as yourself, not through sudo: writes phone.key (private) and phone.pub
 install -o root -g root -m 0644 phone.pub /etc/mma/approver-keys/phone.pub
 ```
 
@@ -356,6 +359,9 @@ What MMA guarantees:
 - **Fail closed.** Nothing is created, decided or run unless its audit log entry
   was written and synced first. Configuration, approver keys and the audit log
   must be root's.
+- **Only the agent and approver subcommands run through sudo.** `keygen` and
+  `sign` refuse when `SUDO_UID` is set, and `keygen` creates new files only: it
+  never overwrites a file and never writes through a symlink.
 - **Expiry.** Pending requests expire after `request_ttl`, sessions at their end,
   approved one-shot requests after `once_ttl`. A reboot clears every grant.
 

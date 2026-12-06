@@ -49,7 +49,7 @@ usage, approver side (root, or a user listed in approvers through sudo):
   mma grant log [LINES]        the audit log (default 40 lines)
   mma decide                   apply a signed decision (JSON on standard input); anyone may submit one
 
-tools:
+tools (not through sudo):
   mma keygen NAME              write NAME.key (private) and NAME.pub for an approver key
   mma sign KEYFILE NAME approve|reject [MINUTES]
                                sign a decision for the request or event JSON on standard input
@@ -125,6 +125,12 @@ func run(args []string) error {
 	}
 	cmd, rest := args[0], args[1:]
 
+	// Through sudo, the caller is the agent or an approver. Only the agent's
+	// subcommands and the approver's grant and decide run as root; the tools
+	// would write and read files as root for the caller.
+	if os.Getenv("SUDO_UID") != "" && !sudoCommands[cmd] {
+		return fail(2, "%s is not allowed through sudo; run it as yourself, or as root without sudo", cmd)
+	}
 	switch cmd {
 	case "keygen":
 		return keygen(rest)
@@ -192,6 +198,12 @@ func run(args []string) error {
 	default: // exec
 		return execSession(svc, cfg, uid, g.envFile, key, rest)
 	}
+}
+
+// sudoCommands are the subcommands that may run through sudo.
+var sudoCommands = map[string]bool{
+	"session": true, "once": true, "request": true, "wait": true, "status": true,
+	"exec": true, "run": true, "close": true, "grant": true, "decide": true,
 }
 
 func firstNonEmpty(s ...string) string {
@@ -781,14 +793,28 @@ func keygen(args []string) error {
 		return err
 	}
 	name := filepath.Base(args[0])
-	if err := os.WriteFile(name+".key", []byte(priv+"\n"), 0o600); err != nil {
+	if err := writeNew(name+".key", []byte(priv+"\n"), 0o600); err != nil {
 		return err
 	}
-	if err := os.WriteFile(name+".pub", []byte(pub+"\n"), 0o644); err != nil {
+	if err := writeNew(name+".pub", []byte(pub+"\n"), 0o644); err != nil {
 		return err
 	}
 	fmt.Printf("wrote %s.key (keep it where no agent can read it) and %s.pub (install it as approver_keys/%s.pub)\n", name, name, name)
 	return nil
+}
+
+// writeNew creates a new file. It never overwrites and never follows a
+// symlink, so a planted link cannot redirect the write.
+func writeNew(name string, data []byte, mode os.FileMode) error {
+	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 func sign(args []string) error {
