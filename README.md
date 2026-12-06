@@ -64,7 +64,9 @@ refuse it themselves (see [Security model](#security-model)).
 
 Optionally write `/etc/mma/config.toml`; without it MMA uses the defaults. See
 [`examples/config.toml`](examples/config.toml) and check it with
-`mma check-config`. The audit log goes to `/var/log/mma.log`; state lives in
+`mma check-config`. The audit log goes to `/var/lib/mma/audit.log`, not
+`/var/log`: MMA refuses a log under a directory that group or others can write,
+and `/var/log` on Debian and Ubuntu is `root:syslog 0775`. State lives in
 `/run/mma`, so a reboot ends every session.
 
 ## Agent side
@@ -206,7 +208,7 @@ group or others, and `--config` is refused through sudo.
 | Setting | Default | Meaning |
 |---|---|---|
 | `state_dir` | `/run/mma` | Requests and grants, one JSON file each, root only. |
-| `log` | `/var/log/mma.log` | Audit log, one JSON object per line. |
+| `log` | `/var/lib/mma/audit.log` | Audit log, one JSON object per line. MMA creates its directory (root, 0700). It and every directory above it must be root's and not writable by group or others, so `/var/log` on Debian and Ubuntu (`root:syslog 0775`) is refused. |
 | `path` | `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` | PATH for resolving programs and for the commands. |
 | `request_ttl` | `15m` | How long a request waits for a decision. |
 | `once_ttl` | `15m` | How long an approved one-shot request may be run. |
@@ -380,7 +382,7 @@ What it does not:
 | `amp-grant`, `ok`, `no`, `revoke`, `log` | `mma grant`, `ok`, `no`, `revoke`, `log` |
 | `amp-ro`, `amp-do` fixed actions | a scoped session (`--allow 'docker logs --tail=* *'`) or a one-shot request |
 | orb detection in `amp-sudo-root` | `identity = ["tailscale", …]` with `amp_thread_hostname` |
-| `/var/log/amp-sudo.log` | `/var/log/mma.log` (JSON lines) |
+| `/var/log/amp-sudo.log` | `/var/lib/mma/audit.log` (JSON lines) |
 
 ## Development
 

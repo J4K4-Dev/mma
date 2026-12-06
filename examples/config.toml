@@ -3,7 +3,7 @@
 # root's and not writable by group or others.
 
 # state_dir = "/run/mma"            # requests and grants; /run empties on reboot
-# log = "/var/log/mma.log"          # append-only audit log, one JSON object per line
+# log = "/var/lib/mma/audit.log"    # append-only audit log, one JSON object per line
 # path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 # request_ttl = "15m"               # how long a request waits for an answer

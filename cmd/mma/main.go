@@ -145,6 +145,9 @@ func run(args []string) error {
 		return err
 	}
 	os.Setenv("PATH", cfg.Path)
+	if err := os.MkdirAll(filepath.Dir(cfg.Log), 0o700); err != nil {
+		return fmt.Errorf("audit log: %w", err)
+	}
 	if err := mma.CheckTrusted(cfg.Log); err != nil {
 		return fmt.Errorf("audit log: %w", err)
 	}

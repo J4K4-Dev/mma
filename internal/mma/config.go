@@ -92,7 +92,7 @@ func (c *Config) Defaults() {
 		}
 	}
 	def(&c.StateDir, "/run/mma")
-	def(&c.Log, "/var/log/mma.log")
+	def(&c.Log, "/var/lib/mma/audit.log")
 	def(&c.Path, "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
 	def(&c.ApproverKeys, "/etc/mma/approver-keys")
 	def(&c.ApproveHint, "mma grant ok {code}")
