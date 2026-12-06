@@ -1,0 +1,221 @@
+package mma
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/user"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/BurntSushi/toml"
+)
+
+// DefaultConfigPath is where the root side reads its configuration.
+const DefaultConfigPath = "/etc/mma/config.toml"
+
+// Duration is a time.Duration written as "15m" in TOML.
+type Duration struct{ time.Duration }
+
+func (d *Duration) UnmarshalText(b []byte) error {
+	v, err := time.ParseDuration(string(b))
+	if err != nil {
+		return err
+	}
+	d.Duration = v
+	return nil
+}
+
+// Hook runs a command for events. The event is JSON on standard input.
+type Hook struct {
+	// Events to run for, such as "request.created". Empty means all.
+	Events []string `toml:"events"`
+	// Command is the program and its arguments; the program is an absolute path.
+	Command []string `toml:"command"`
+	// User to run as. Empty runs as root, which is what MMA runs as.
+	User string `toml:"user"`
+	// Timeout after which the hook is killed. Default 10s.
+	Timeout Duration `toml:"timeout"`
+}
+
+// Config is /etc/mma/config.toml. Every field is optional.
+type Config struct {
+	StateDir string `toml:"state_dir"`
+	Log      string `toml:"log"`
+	// Path is the PATH that program names are resolved with, for patterns,
+	// one-shot commands and session commands alike.
+	Path string `toml:"path"`
+
+	RequestTTL     Duration `toml:"request_ttl"`     // how long a request waits for an answer
+	OnceTTL        Duration `toml:"once_ttl"`        // how long an approved one-shot request may be run
+	DefaultSession Duration `toml:"default_session"` // session length when the agent names none
+	MaxSession     Duration `toml:"max_session"`
+	MaxPending     int      `toml:"max_pending"`
+	AllowUnscoped  *bool    `toml:"allow_unscoped"` // sessions without patterns; default true
+
+	// Approvers are the users who may decide on the command line, as root
+	// (directly or through sudo). Default ["root"].
+	Approvers []string `toml:"approvers"`
+	// ApproverKeys is a directory of NAME.pub files with ed25519 public keys
+	// whose signed decisions "mma decide" accepts.
+	ApproverKeys string `toml:"approver_keys"`
+	// ApproveHint is shown to the agent after a request; {code} is replaced.
+	ApproveHint string `toml:"approve_hint"`
+
+	// Identity lists the identity providers in order: "tailscale", "unit",
+	// "amp-thread", "label". The Unix user is always first.
+	Identity  []string `toml:"identity"`
+	Tailscale struct {
+		// A regular expression for peer host names that carry an Amp thread
+		// ID in their first group, such as "^amp-orb-t-([0-9a-f-]{36})$".
+		AmpThreadHostname string `toml:"amp_thread_hostname"`
+		Tailscaled        string `toml:"tailscaled"`
+	} `toml:"tailscale"`
+	Units []string `toml:"units"`
+
+	Hooks []Hook `toml:"hooks"`
+}
+
+// Defaults fills in every unset field.
+func (c *Config) Defaults() {
+	def := func(s *string, v string) {
+		if *s == "" {
+			*s = v
+		}
+	}
+	defD := func(d *Duration, v time.Duration) {
+		if d.Duration == 0 {
+			d.Duration = v
+		}
+	}
+	def(&c.StateDir, "/run/mma")
+	def(&c.Log, "/var/log/mma.log")
+	def(&c.Path, "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+	def(&c.ApproverKeys, "/etc/mma/approver-keys")
+	def(&c.ApproveHint, "mma grant ok {code}")
+	def(&c.Tailscale.Tailscaled, "/usr/sbin/tailscaled")
+	defD(&c.RequestTTL, 15*time.Minute)
+	defD(&c.OnceTTL, 15*time.Minute)
+	defD(&c.DefaultSession, 5*time.Minute)
+	defD(&c.MaxSession, 30*time.Minute)
+	if c.MaxPending == 0 {
+		c.MaxPending = 8
+	}
+	if c.AllowUnscoped == nil {
+		t := true
+		c.AllowUnscoped = &t
+	}
+	if c.Approvers == nil {
+		c.Approvers = []string{"root"}
+	}
+	if c.Identity == nil {
+		c.Identity = []string{"amp-thread", "label"}
+	}
+	for i := range c.Hooks {
+		defD(&c.Hooks[i].Timeout, 10*time.Second)
+	}
+}
+
+// Validate checks values that Defaults cannot fix.
+func (c *Config) Validate() error {
+	if c.DefaultSession.Duration > c.MaxSession.Duration {
+		return errors.New("default_session is longer than max_session")
+	}
+	if c.MaxSession.Duration < time.Minute {
+		return errors.New("max_session must be at least 1m")
+	}
+	for _, p := range c.Identity {
+		switch p {
+		case "tailscale", "unit", "amp-thread", "label":
+		default:
+			return fmt.Errorf("unknown identity provider %q", p)
+		}
+	}
+	if c.Tailscale.AmpThreadHostname != "" {
+		if _, err := regexp.Compile(c.Tailscale.AmpThreadHostname); err != nil {
+			return fmt.Errorf("tailscale.amp_thread_hostname: %w", err)
+		}
+	}
+	for i, h := range c.Hooks {
+		if len(h.Command) == 0 || !filepath.IsAbs(h.Command[0]) {
+			return fmt.Errorf("hook %d: command must start with an absolute path", i)
+		}
+		for _, e := range h.Events {
+			if !knownEvents[e] {
+				return fmt.Errorf("hook %d: unknown event %q", i, e)
+			}
+		}
+	}
+	if _, err := c.ApproverUIDs(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// ApproverUIDs resolves Approvers to user IDs.
+func (c *Config) ApproverUIDs() (map[int]bool, error) {
+	out := map[int]bool{}
+	for _, name := range c.Approvers {
+		if n, err := strconv.Atoi(name); err == nil {
+			out[n] = true
+			continue
+		}
+		u, err := user.Lookup(name)
+		if err != nil {
+			return nil, fmt.Errorf("approver %q: %w", name, err)
+		}
+		n, _ := strconv.Atoi(u.Uid)
+		out[n] = true
+	}
+	return out, nil
+}
+
+// LoadConfig reads a configuration file. A missing file gives the defaults.
+func LoadConfig(path string) (*Config, error) {
+	c := &Config{}
+	if _, err := os.Stat(path); err == nil {
+		md, err := toml.DecodeFile(path, c)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if und := md.Undecoded(); len(und) > 0 {
+			return nil, fmt.Errorf("%s: unknown setting %s", path, und[0])
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	c.Defaults()
+	return c, c.Validate()
+}
+
+// CheckTrusted refuses a path that someone other than root could change: the
+// path and every directory above it must be owned by root and not writable by
+// group or others. A missing path is fine; its parents are still checked.
+func CheckTrusted(path string) error {
+	p, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	for {
+		fi, err := os.Lstat(p)
+		if err == nil {
+			st, ok := fi.Sys().(*syscall.Stat_t)
+			if !ok || st.Uid != 0 {
+				return fmt.Errorf("%s is not owned by root", p)
+			}
+			if fi.Mode().Perm()&0o022 != 0 && fi.Mode()&os.ModeSymlink == 0 {
+				return fmt.Errorf("%s is writable by group or others", p)
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return nil
+		}
+		p = parent
+	}
+}

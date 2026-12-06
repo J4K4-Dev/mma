@@ -1,0 +1,13 @@
+# /etc/sudoers.d/mma: install with
+#   install -o root -g root -m 0440 sudoers /etc/sudoers.d/mma && visudo -c
+#
+# The agent's user may run mma as root, nothing else. mma itself decides what
+# runs. Keep the default env_reset: never give this entry SETENV or
+# env_keep, and keep sudo's SUDO_UID, which mma uses to tell the agent from
+# an approver.
+Defaults!/usr/local/bin/mma env_reset, !setenv
+agent ALL=(root) NOPASSWD: /usr/local/bin/mma
+
+# Optional: let an approver who is not root use "sudo mma grant ..." with a
+# password, and list them in approvers in /etc/mma/config.toml.
+# jakob ALL=(root) /usr/local/bin/mma grant *

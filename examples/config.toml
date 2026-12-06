@@ -1,0 +1,40 @@
+# /etc/mma/config.toml: every setting is optional; these are the defaults
+# unless marked "example". The file and every directory above it must be
+# root's and not writable by group or others.
+
+# state_dir = "/run/mma"            # requests and grants; /run empties on reboot
+# log = "/var/log/mma.log"          # append-only audit log, one JSON object per line
+# path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+# request_ttl = "15m"               # how long a request waits for an answer
+# once_ttl = "15m"                  # how long an approved one-shot request may be run
+# default_session = "5m"
+# max_session = "30m"
+# max_pending = 8                   # pending requests across all callers
+# allow_unscoped = true             # sessions without --allow patterns
+
+# Users who may decide on the command line (as root, or through sudo).
+# approvers = ["root"]
+# Signed decisions: approver_keys/NAME.pub, written by "mma keygen NAME".
+# approver_keys = "/etc/mma/approver-keys"
+
+# Shown to the agent after a request; {code} is the request code. (example)
+approve_hint = "ssh root@hetzner mma grant ok {code}"
+
+# Identity providers, in order. The Unix user always comes first.
+# identity = ["amp-thread", "label"]
+# Example for a server that agents reach over Tailscale SSH and a runner service:
+identity = ["tailscale", "unit", "amp-thread", "label"]
+units = ["amp-runner"]
+
+[tailscale]
+# tailscaled = "/usr/sbin/tailscaled"
+# Peers whose host name carries an Amp thread ID get it as a verified attribute. (example)
+amp_thread_hostname = '^amp-orb-t-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$'
+
+# Hooks get each event as JSON on standard input. (example)
+[[hooks]]
+events = ["request.created"]
+command = ["/usr/local/lib/mma/notify"]
+user = "nobody"          # run without root; default is root
+timeout = "10s"

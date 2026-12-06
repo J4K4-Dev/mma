@@ -1,0 +1,17 @@
+#!/bin/sh
+# Example hook: push each new request to an ntfy topic, with the full
+# approval text (label, exact commands or patterns, warnings, hash).
+#
+#   [[hooks]]
+#   events = ["request.created"]
+#   command = ["/usr/local/lib/mma/ntfy", "https://ntfy.sh/your-private-topic"]
+#   user = "nobody"
+#
+# A notification only informs. The decision still comes from an approver:
+# "mma grant ok CODE" as root, or a signed decision through "mma decide".
+set -eu
+url=$1
+event=$(cat)
+code=$(printf '%s' "$event" | jq -r .request.code)
+printf '%s' "$event" | jq -r .prompt |
+	curl -fsS -H "Title: mma request $code" --data-binary @- "$url" >/dev/null

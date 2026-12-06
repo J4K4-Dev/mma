@@ -1,0 +1,486 @@
+package mma
+
+import (
+	"bufio"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/J4K4-Dev/mma/internal/identity"
+)
+
+type env struct {
+	t     *testing.T
+	svc   *Service
+	now   time.Time
+	bin   string
+	agent identity.Identity
+}
+
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"docker", "systemctl", "untrusted", "mma"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := &Config{StateDir: filepath.Join(dir, "state"), Log: filepath.Join(dir, "audit.log"), Path: bin, ApproverKeys: filepath.Join(dir, "keys")}
+	cfg.Defaults()
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	e := &env{t: t, now: time.Unix(1_800_000_000, 0), bin: bin}
+	e.svc = &Service{
+		Cfg:   cfg,
+		Audit: Audit{Path: cfg.Log},
+		Now:   func() time.Time { return e.now },
+		Self:  filepath.Join(bin, "mma"),
+		Trusted: func(p string) error {
+			if filepath.Base(p) == "untrusted" {
+				return errors.New("writable by the agent")
+			}
+			return nil
+		},
+	}
+	e.agent = identity.Identity{UID: 1001, User: "agent", Attrs: []identity.Attr{{Kind: "amp-thread", Value: "T-00000000-0000-0000-0000-000000000001"}}}
+	return e
+}
+
+func (e *env) path(name string) string { return filepath.Join(e.bin, name) }
+
+func (e *env) create(in NewRequest) *Request {
+	e.t.Helper()
+	if in.Cwd == "" {
+		in.Cwd = "/"
+	}
+	r, err := e.svc.Create(e.agent, in)
+	if err != nil {
+		e.t.Fatalf("create: %v", err)
+	}
+	return r
+}
+
+func (e *env) approve(r *Request, minutes int) {
+	e.t.Helper()
+	if _, err := e.svc.Decide(Decision{Code: r.Code, Hash: r.Hash, Approve: true, Minutes: minutes, By: "user root", ByUID: 0}); err != nil {
+		e.t.Fatalf("approve: %v", err)
+	}
+}
+
+func (e *env) audit() []map[string]any {
+	e.t.Helper()
+	f, err := os.Open(e.svc.Cfg.Log)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer f.Close()
+	var out []map[string]any
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		m := map[string]any{}
+		if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
+			e.t.Fatalf("audit line %q: %v", sc.Text(), err)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func TestScopedSession(t *testing.T) {
+	e := newEnv(t)
+	r := e.create(NewRequest{Kind: Session, Label: "Restart and read logs", Minutes: 10,
+		Allow: [][]string{{"docker", "restart", "*"}, {"docker", "logs", "--tail=*", "*"}}})
+	if got := r.Allow[0][0]; got != e.path("docker") {
+		t.Fatalf("pattern program resolved to %q", got)
+	}
+	key := e.agent.Key()
+
+	// Pending: nothing runs.
+	if _, _, err := e.svc.AuthorizeExec(key, []string{"docker", "restart", "web"}, "/"); !errors.Is(err, ErrNoSession) {
+		t.Fatalf("pending session allowed a command: %v", err)
+	}
+	e.approve(r, 0)
+
+	_, argv, err := e.svc.AuthorizeExec(key, []string{"docker", "restart", "web"}, "/")
+	if err != nil {
+		t.Fatalf("allowed command refused: %v", err)
+	}
+	if argv[0] != e.path("docker") {
+		t.Fatalf("argv[0] = %q, want the resolved path", argv[0])
+	}
+	for _, argv := range [][]string{
+		{"docker", "rm", "web"},
+		{"docker", "restart", "--help"},
+		{"docker", "restart", "web", "other"},
+		{"docker", "logs", "web"},
+		{"systemctl", "restart", "web"},
+	} {
+		if _, _, err := e.svc.AuthorizeExec(key, argv, "/"); !errors.Is(err, ErrNoSession) {
+			t.Errorf("%q: got %v, want ErrNoSession", argv, err)
+		}
+	}
+	// Another caller, even the same Unix user in another thread, gets nothing.
+	other := e.agent
+	other.Attrs = []identity.Attr{{Kind: "amp-thread", Value: "T-00000000-0000-0000-0000-000000000002"}}
+	if _, _, err := e.svc.AuthorizeExec(other.Key(), []string{"docker", "restart", "web"}, "/"); !errors.Is(err, ErrNoSession) {
+		t.Fatalf("other thread used the session: %v", err)
+	}
+	// A verified thread attribute is a different key from a self-declared one.
+	verified := e.agent
+	verified.Attrs = []identity.Attr{{Kind: "amp-thread", Value: e.agent.Attrs[0].Value, Verified: true}}
+	if verified.Key() == key {
+		t.Fatal("verified and self-declared identities share a key")
+	}
+
+	// The session ends on time.
+	e.now = e.now.Add(10*time.Minute - time.Second)
+	if _, _, err := e.svc.AuthorizeExec(key, []string{"docker", "restart", "web"}, "/"); err != nil {
+		t.Fatalf("one second before the end: %v", err)
+	}
+	e.now = e.now.Add(time.Second)
+	if _, _, err := e.svc.AuthorizeExec(key, []string{"docker", "restart", "web"}, "/"); !errors.Is(err, ErrNoSession) {
+		t.Fatalf("session still open at its end: %v", err)
+	}
+	if res, got, _ := e.svc.Poll(key, r.Code); res != WaitGone || got.Status != Ended {
+		t.Fatalf("after the end: poll %d, status %s", res, got.Status)
+	}
+
+	var started int
+	for _, l := range e.audit() {
+		if l["event"] == EvCommandStarted {
+			started++
+		}
+	}
+	if started != 2 {
+		t.Fatalf("audit log has %d command.started entries, want 2", started)
+	}
+}
+
+func TestUnscopedSession(t *testing.T) {
+	e := newEnv(t)
+	r := e.create(NewRequest{Kind: Session, Label: "Upgrade packages"})
+	if r.Minutes != 5 {
+		t.Fatalf("default minutes = %d", r.Minutes)
+	}
+	if !strings.Contains(r.Describe(), "ANY command") || len(r.Warnings) == 0 {
+		t.Fatalf("unscoped session not flagged:\n%s", r.Describe())
+	}
+	e.approve(r, 0)
+	if _, _, err := e.svc.AuthorizeExec(e.agent.Key(), []string{"systemctl", "daemon-reload"}, "/"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.svc.AuthorizeExec(e.agent.Key(), []string{"mma", "grant", "ok"}, "/"); err == nil {
+		t.Fatal("unscoped session ran mma itself")
+	}
+
+	off := false
+	e.svc.Cfg.AllowUnscoped = &off
+	if _, err := e.svc.Create(e.agent, NewRequest{Kind: Session, Label: "x", Cwd: "/"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("unscoped session allowed with allow_unscoped=false: %v", err)
+	}
+}
+
+func TestOnce(t *testing.T) {
+	e := newEnv(t)
+	r := e.create(NewRequest{Kind: Once, Label: "Restart the Ente container", Commands: [][]string{{"docker", "restart", "ente-museum"}}, Cwd: "/srv"})
+	key := e.agent.Key()
+	desc := r.Describe()
+	for _, want := range []string{"Restart the Ente container", e.path("docker") + " restart ente-museum", "/srv", r.Hash} {
+		if !strings.Contains(desc, want) {
+			t.Errorf("prompt lacks %q:\n%s", want, desc)
+		}
+	}
+	if _, err := e.svc.TakeOnce(key, r.Code); err == nil {
+		t.Fatal("ran before approval")
+	}
+	e.approve(r, 0)
+	other := identity.Identity{UID: 1002, User: "other"}
+	if _, err := e.svc.TakeOnce(other.Key(), r.Code); err == nil {
+		t.Fatal("another caller ran it")
+	}
+	got, err := e.svc.TakeOnce(key, r.Code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Commands[0][0] != e.path("docker") || got.Cwd != "/srv" {
+		t.Fatalf("took %q in %s", got.Commands, got.Cwd)
+	}
+	if _, err := e.svc.TakeOnce(key, r.Code); err == nil {
+		t.Fatal("ran twice")
+	}
+	// A one-shot request is not a session.
+	if _, _, err := e.svc.AuthorizeExec(key, []string{"docker", "restart", "ente-museum"}, "/"); !errors.Is(err, ErrNoSession) {
+		t.Fatalf("one-shot approval opened a session: %v", err)
+	}
+}
+
+func TestOnceLapses(t *testing.T) {
+	e := newEnv(t)
+	r := e.create(NewRequest{Kind: Once, Label: "x", Commands: [][]string{{"docker", "ps"}}})
+	e.approve(r, 0)
+	e.now = e.now.Add(e.svc.Cfg.OnceTTL.Duration)
+	if _, err := e.svc.TakeOnce(e.agent.Key(), r.Code); err == nil {
+		t.Fatal("ran after once_ttl")
+	}
+	if _, got, _ := e.svc.Poll(e.agent.Key(), r.Code); got.Status != Lapsed {
+		t.Fatalf("status %s, want lapsed", got.Status)
+	}
+}
+
+func TestRequestValidation(t *testing.T) {
+	e := newEnv(t)
+	bad := map[string]NewRequest{
+		"no label":           {Kind: Session},
+		"blank label":        {Kind: Session, Label: "   "},
+		"escape in label":    {Kind: Session, Label: "ok\x1b[2K"},
+		"bidi in label":      {Kind: Session, Label: "Restart \u202enigol"},
+		"zero width label":   {Kind: Session, Label: "a\u200bb"},
+		"long label":         {Kind: Session, Label: strings.Repeat("a", MaxLabel+1)},
+		"too long session":   {Kind: Session, Label: "x", Minutes: 31},
+		"negative minutes":   {Kind: Session, Label: "x", Minutes: -1},
+		"unknown program":    {Kind: Session, Label: "x", Allow: [][]string{{"nope", "*"}}},
+		"relative program":   {Kind: Session, Label: "x", Allow: [][]string{{"./docker", "*"}}},
+		"wildcard program":   {Kind: Session, Label: "x", Allow: [][]string{{"/usr/bin/*"}}},
+		"untrusted program":  {Kind: Session, Label: "x", Allow: [][]string{{"untrusted"}}},
+		"mma itself":         {Kind: Session, Label: "x", Allow: [][]string{{"mma", "**"}}},
+		"session commands":   {Kind: Session, Label: "x", Commands: [][]string{{"docker"}}},
+		"once without cmd":   {Kind: Once, Label: "x"},
+		"once with patterns": {Kind: Once, Label: "x", Commands: [][]string{{"docker"}}, Allow: [][]string{{"docker"}}},
+		"once untrusted":     {Kind: Once, Label: "x", Commands: [][]string{{"untrusted"}}},
+		"once mma":           {Kind: Once, Label: "x", Commands: [][]string{{"mma", "grant", "ok"}}},
+		"once NUL":           {Kind: Once, Label: "x", Commands: [][]string{{"docker", "a\x00b"}}},
+		"once empty":         {Kind: Once, Label: "x", Commands: [][]string{{}}},
+		"unknown kind":       {Kind: "root", Label: "x"},
+	}
+	for name, in := range bad {
+		in.Cwd = "/"
+		if _, err := e.svc.Create(e.agent, in); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: got %v, want ErrInvalid", name, err)
+		}
+	}
+	if _, err := e.svc.Create(e.agent, NewRequest{Kind: Once, Label: "x", Commands: [][]string{{"docker"}}, Cwd: "rel"}); err == nil {
+		t.Error("relative cwd accepted")
+	}
+}
+
+func TestDecisionPath(t *testing.T) {
+	e := newEnv(t)
+	key := e.agent.Key()
+	r := e.create(NewRequest{Kind: Session, Label: "x", Allow: [][]string{{"docker", "ps"}}})
+
+	// The agent's own Unix user can never decide.
+	if _, err := e.svc.Decide(Decision{Code: r.Code, Hash: r.Hash, Approve: true, ByUID: e.agent.UID}); !errors.Is(err, ErrSelfApproval) {
+		t.Fatalf("self-approval: %v", err)
+	}
+	// An approval names the hash of what was shown.
+	if _, err := e.svc.Decide(Decision{Code: r.Code, Hash: "sha256:00", Approve: true, ByUID: 0}); !errors.Is(err, ErrHashMismatch) {
+		t.Fatalf("wrong hash: %v", err)
+	}
+	if _, err := e.svc.Decide(Decision{Code: r.Code, Hash: r.Hash, Approve: true, Minutes: 31, ByUID: 0}); err == nil {
+		t.Fatal("approver extended beyond max_session")
+	}
+	if res, _, _ := e.svc.Poll(key, ""); res != WaitPending {
+		t.Fatalf("poll after refused decisions = %d, want pending", res)
+	}
+
+	// A new request replaces the caller's pending one.
+	r2 := e.create(NewRequest{Kind: Session, Label: "y", Allow: [][]string{{"docker", "ps"}}})
+	if res, got, _ := e.svc.Poll(key, r.Code); res != WaitGone || got.Status != Withdrawn {
+		t.Fatalf("replaced request: poll %d status %s", res, got.Status)
+	}
+	if _, err := e.svc.Decide(Decision{Code: r.Code, Hash: r.Hash, Approve: true, ByUID: 0}); err == nil {
+		t.Fatal("approved a withdrawn request")
+	}
+
+	if _, err := e.svc.Decide(Decision{Code: r2.Code, Hash: r2.Hash, Approve: false, ByUID: 0, By: "user root", Reason: "no\x1b"}); err != nil {
+		t.Fatal(err)
+	}
+	if res, got, _ := e.svc.Poll(key, ""); res != WaitRejected || got.Reason != "no" {
+		t.Fatalf("rejected: poll %d reason %q", res, got.Reason)
+	}
+	if _, err := e.svc.Decide(Decision{Code: r2.Code, Hash: r2.Hash, Approve: true, ByUID: 0}); err == nil {
+		t.Fatal("approved a rejected request")
+	}
+
+	// A request that nobody answers expires.
+	r3 := e.create(NewRequest{Kind: Session, Label: "z"})
+	e.now = e.now.Add(e.svc.Cfg.RequestTTL.Duration)
+	if res, got, _ := e.svc.Poll(key, r3.Code); res != WaitGone || got.Status != Expired {
+		t.Fatalf("expired: poll %d status %s", res, got.Status)
+	}
+	if _, err := e.svc.Decide(Decision{Code: r3.Code, Hash: r3.Hash, Approve: true, ByUID: 0}); err == nil {
+		t.Fatal("approved an expired request")
+	}
+	// Finished requests are forgotten after Keep.
+	e.now = e.now.Add(Keep)
+	if res, got, _ := e.svc.Poll(key, r3.Code); res != WaitGone || got != nil {
+		t.Fatalf("old request still on record: %d %v", res, got)
+	}
+}
+
+func TestCloseAndRevoke(t *testing.T) {
+	e := newEnv(t)
+	key := e.agent.Key()
+	r := e.create(NewRequest{Kind: Session, Label: "x"})
+	e.approve(r, 0)
+	if _, err := e.svc.Close(identity.Identity{UID: 1002}.Key()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.svc.AuthorizeExec(key, []string{"docker", "ps"}, "/"); err != nil {
+		t.Fatalf("another caller's close ended the session: %v", err)
+	}
+	if rs, _ := e.svc.Close(key); len(rs) != 1 || rs[0].Status != Closed {
+		t.Fatalf("close: %v", rs)
+	}
+	if _, _, err := e.svc.AuthorizeExec(key, []string{"docker", "ps"}, "/"); !errors.Is(err, ErrNoSession) {
+		t.Fatal("closed session still open")
+	}
+
+	r = e.create(NewRequest{Kind: Session, Label: "y"})
+	e.approve(r, 0)
+	if rs, _ := e.svc.Revoke("", "user root"); len(rs) != 1 {
+		t.Fatalf("revoke: %v", rs)
+	}
+	if res, got, _ := e.svc.Poll(key, r.Code); res != WaitGone || got.Status != Revoked {
+		t.Fatalf("revoked: %d %s", res, got.Status)
+	}
+}
+
+func TestHashCoversWhatIsShown(t *testing.T) {
+	e := newEnv(t)
+	r := e.create(NewRequest{Kind: Once, Label: "Restart", Commands: [][]string{{"docker", "restart", "a"}}})
+	if r.ComputeHash() != r.Hash {
+		t.Fatal("hash does not recompute")
+	}
+	for name, mutate := range map[string]func(*Request){
+		"label":   func(x *Request) { x.Label = "Restart b" },
+		"command": func(x *Request) { x.Commands[0][2] = "b" },
+		"cwd":     func(x *Request) { x.Cwd = "/tmp" },
+		"caller":  func(x *Request) { x.Key = "uid=0" },
+		"kind":    func(x *Request) { x.Kind = Session },
+	} {
+		b, _ := json.Marshal(r)
+		var c Request
+		_ = json.Unmarshal(b, &c)
+		mutate(&c)
+		if c.ComputeHash() == r.Hash {
+			t.Errorf("changing the %s keeps the hash", name)
+		}
+	}
+}
+
+func TestSignedDecision(t *testing.T) {
+	e := newEnv(t)
+	keys := e.svc.Cfg.ApproverKeys
+	if err := os.Mkdir(keys, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pub, priv, _ := ed25519.GenerateKey(nil)
+	if err := os.WriteFile(filepath.Join(keys, "phone.pub"), []byte(base64.StdEncoding.EncodeToString(pub)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, agentKey, _ := ed25519.GenerateKey(nil)
+
+	r := e.create(NewRequest{Kind: Session, Label: "x"})
+	d := SignedDecision{Code: r.Code, Hash: r.Hash, Decision: "approve", Minutes: 3, Approver: "phone"}
+
+	forged := d
+	forged.Sign(agentKey)
+	if _, err := e.svc.DecideSigned(forged); !errors.Is(err, ErrBadSignature) {
+		t.Fatalf("signature of another key: %v", err)
+	}
+	tampered := d
+	tampered.Sign(priv)
+	tampered.Minutes = 30
+	if _, err := e.svc.DecideSigned(tampered); !errors.Is(err, ErrBadSignature) {
+		t.Fatalf("changed minutes after signing: %v", err)
+	}
+	for _, name := range []string{"../phone", "nope"} {
+		x := d
+		x.Approver = name
+		x.Sign(priv)
+		if _, err := e.svc.DecideSigned(x); err == nil {
+			t.Fatalf("approver %q accepted", name)
+		}
+	}
+
+	d.Sign(priv)
+	got, err := e.svc.DecideSigned(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != Approved || got.DecidedBy != "key phone" || got.Minutes != 3 {
+		t.Fatalf("decided %+v", got)
+	}
+	// The same signature does not work twice, nor on another request.
+	if _, err := e.svc.DecideSigned(d); err == nil {
+		t.Fatal("replayed on the same request")
+	}
+	r2 := e.create(NewRequest{Kind: Session, Label: "x"})
+	replay := d
+	replay.Code = r2.Code
+	if _, err := e.svc.DecideSigned(replay); !errors.Is(err, ErrBadSignature) {
+		t.Fatalf("replayed on another request: %v", err)
+	}
+	replay.Hash = r2.Hash
+	if _, err := e.svc.DecideSigned(replay); !errors.Is(err, ErrBadSignature) {
+		t.Fatalf("replayed with the new hash: %v", err)
+	}
+}
+
+func TestCheckApprover(t *testing.T) {
+	cfg := &Config{Approvers: []string{"0"}}
+	if _, err := CheckApprover(cfg, 0, 0, ""); err != nil {
+		t.Fatalf("root: %v", err)
+	}
+	if _, err := CheckApprover(cfg, 0, 0, "0"); err != nil {
+		t.Fatalf("root through sudo: %v", err)
+	}
+	// The agent reaches the root side through its sudoers entry: euid 0,
+	// SUDO_UID is the agent.
+	if _, err := CheckApprover(cfg, 0, 0, "1001"); !errors.Is(err, ErrNotApprover) {
+		t.Fatalf("agent through sudo: %v", err)
+	}
+	if _, err := CheckApprover(cfg, 1001, 1001, ""); !errors.Is(err, ErrNotApprover) {
+		t.Fatalf("agent without sudo: %v", err)
+	}
+	if _, err := CheckApprover(cfg, 0, 0, "x"); err == nil {
+		t.Fatal("bad SUDO_UID accepted")
+	}
+	cfg.Approvers = []string{"1500"}
+	if uid, err := CheckApprover(cfg, 0, 0, "1500"); err != nil || uid != 1500 {
+		t.Fatalf("listed approver: %d %v", uid, err)
+	}
+	if _, err := CheckApprover(cfg, 0, 0, ""); !errors.Is(err, ErrNotApprover) {
+		t.Fatalf("root not listed: %v", err)
+	}
+}
+
+func TestFilterEnv(t *testing.T) {
+	got := FilterEnv([]string{"DOCKER_HOST=unix:///x", "LD_PRELOAD=/tmp/x.so", "PATH=/tmp", "BASH_FUNC_x%%=() { id; }", "SUDO_UID=0", "1BAD=x", "noequals", "MMA_X=1", ""})
+	if len(got) != 1 || got[0] != "DOCKER_HOST=unix:///x" {
+		t.Fatalf("FilterEnv = %q", got)
+	}
+}
+
+func TestAuditFailureStops(t *testing.T) {
+	e := newEnv(t)
+	e.svc.Audit.Path = filepath.Join(t.TempDir(), "missing", "audit.log")
+	if _, err := e.svc.Create(e.agent, NewRequest{Kind: Session, Label: "x", Cwd: "/"}); err == nil {
+		t.Fatal("request stored without an audit entry")
+	}
+	if rs, _ := e.svc.List(); len(rs) != 0 {
+		t.Fatalf("request on record without an audit entry: %v", rs)
+	}
+}
