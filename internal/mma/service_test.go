@@ -130,17 +130,12 @@ func TestScopedSession(t *testing.T) {
 			t.Errorf("%q: got %v, want ErrNoSession", argv, err)
 		}
 	}
-	// Another caller, even the same Unix user in another thread, gets nothing.
+	// Another caller, the same Unix user with a verified attribute, such as
+	// a Tailscale peer, gets nothing.
 	other := e.agent
-	other.Attrs = []identity.Attr{{Kind: "amp-thread", Value: "T-00000000-0000-0000-0000-000000000002"}}
+	other.Attrs = []identity.Attr{{Kind: "tailscale", Value: "n123", Verified: true}}
 	if _, _, err := e.svc.AuthorizeExec(other.Key(), []string{"docker", "restart", "web"}, "/"); !errors.Is(err, ErrNoSession) {
-		t.Fatalf("other thread used the session: %v", err)
-	}
-	// A verified thread attribute is a different key from a self-declared one.
-	verified := e.agent
-	verified.Attrs = []identity.Attr{{Kind: "amp-thread", Value: e.agent.Attrs[0].Value, Verified: true}}
-	if verified.Key() == key {
-		t.Fatal("verified and self-declared identities share a key")
+		t.Fatalf("other verified caller used the session: %v", err)
 	}
 
 	// The session ends on time.
@@ -555,5 +550,31 @@ func TestOnceWarnings(t *testing.T) {
 	r := e.create(NewRequest{Kind: Once, Label: "x", Commands: [][]string{{"make", "install"}}, Cwd: "/srv"})
 	if len(r.Warnings) == 0 || !strings.Contains(r.Describe(), "WARNING") {
 		t.Fatalf("no warning for a one-shot make:\n%s", r.Describe())
+	}
+}
+
+// Self-declared values are labels, not identity (MMA-THREAD-SPOOF): a process
+// of the same Unix user that declares another thread is the same caller, and
+// one that declares the victim's thread gets nothing it could not get anyway.
+// Only verified attributes keep callers apart.
+func TestSelfDeclaredIsNotIdentity(t *testing.T) {
+	e := newEnv(t)
+	r := e.create(NewRequest{Kind: Session, Label: "x", Allow: [][]string{{"docker", "ps"}}})
+	e.approve(r, 0)
+	spoof := identity.Identity{UID: e.agent.UID, User: "agent", Attrs: []identity.Attr{{Kind: "amp-thread", Value: "T-00000000-0000-0000-0000-000000000002"}, {Kind: "label", Value: "bot"}}}
+	if spoof.Key() != e.agent.Key() || spoof.Key() != "uid=1001" {
+		t.Fatalf("self-declared values are in the key: %q vs %q", spoof.Key(), e.agent.Key())
+	}
+	verified := identity.Identity{UID: e.agent.UID, Attrs: []identity.Attr{{Kind: "tailscale", Value: "n1", Verified: true}}}
+	if _, _, err := e.svc.AuthorizeExec(verified.Key(), []string{"docker", "ps"}, "/"); !errors.Is(err, ErrNoSession) {
+		t.Fatalf("a verified caller used an unverified caller's session: %v", err)
+	}
+	// A new request withdraws only the pending request with the same
+	// declared values, so two threads of one user can each have one.
+	a := e.create(NewRequest{Kind: Session, Label: "a"})
+	e.agent = spoof
+	e.create(NewRequest{Kind: Session, Label: "b"})
+	if got, _ := e.svc.Get(a.Code); got.Status != Pending {
+		t.Fatalf("another thread's pending request is %s", got.Status)
 	}
 }

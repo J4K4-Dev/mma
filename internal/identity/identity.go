@@ -29,18 +29,30 @@ type Identity struct {
 	Attrs []Attr `json:"attrs"`
 }
 
-// Key identifies the caller for scoping requests and sessions: the same Unix
-// user with the same attributes, verified the same way. A self-declared value
-// is written "kind~=value", so it never matches a verified one. Attribute
-// order is fixed by the provider order in the configuration.
+// Key identifies the caller for authorization: who may use, run, wait for or
+// close a request or session. It is the Unix user and the verified attributes
+// only. Self-declared values (a label, an Amp thread ID from the environment)
+// are not in it: any process of the same Unix user can declare any value, so
+// they cannot keep one caller from another. Attribute order is fixed by the
+// provider order in the configuration.
 func (id Identity) Key() string {
 	parts := []string{"uid=" + strconv.Itoa(id.UID)}
 	for _, a := range id.Attrs {
-		op := "~="
 		if a.Verified {
-			op = "="
+			parts = append(parts, a.Kind+"="+a.Value)
 		}
-		parts = append(parts, a.Kind+op+a.Value)
+	}
+	return strings.Join(parts, " ")
+}
+
+// Full is Key plus the self-declared values, written "kind~=value". It tells
+// requests of one key apart for convenience, never for authorization.
+func (id Identity) Full() string {
+	parts := []string{id.Key()}
+	for _, a := range id.Attrs {
+		if !a.Verified {
+			parts = append(parts, a.Kind+"~="+a.Value)
+		}
 	}
 	return strings.Join(parts, " ")
 }

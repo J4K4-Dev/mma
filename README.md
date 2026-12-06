@@ -125,8 +125,8 @@ code, and the approver would not see them. The old `--keep-env` is refused.
 
 Global flags go before the subcommand: `--thread T-…` (default
 `$AMP_THREAD_ID` or `$AMP_CURRENT_THREAD_ID`) and `--as NAME` (default
-`$MMA_AGENT`). Both are optional, self-declared, and shown to the approver as
-such.
+`$MMA_AGENT`). Both are optional, self-declared labels, shown to the approver as
+such; they do not separate callers (see [Identity](#identity)).
 
 ## Approver side
 
@@ -246,11 +246,15 @@ Providers add more, in the configured order:
 | `tailscale` | Peer host name of a Tailscale SSH session, from the process tree and `tailscale whois`. If `amp_thread_hostname` matches it, its first group becomes a **verified** thread ID that overrides a declared one. | Verified |
 | `unit` | The systemd unit (from `units`) whose main PID is an ancestor of the caller, such as an agent runner service | Verified |
 
-The attributes together are the caller's key. Requests and sessions belong to
-that key: another thread of the same Unix user cannot use or close them, and a
-self-declared value never matches a verified one. Self-declared attributes are
-there to tell requests apart and to show the approver who asks; they are not
-authentication. The Unix user is.
+Requests and sessions belong to the caller's key: the Unix user plus the
+**verified** attributes. Self-declared values are not part of it, because any
+process of the same Unix user can declare any thread ID or label. So every
+process of one Unix user without a verified attribute is the same caller: it
+sees, uses, runs and closes the same requests and sessions, whatever thread it
+claims to be. To keep agents apart, give each its own Unix user, or use a
+verified provider (`tailscale` with one device per agent, or `unit`).
+Self-declared attributes are labels: they are shown to the approver, marked as
+such, and only decide which pending request a new one replaces.
 
 New providers implement `identity.Provider` (`Name()` and
 `Identify(Caller, *Identity) error`) in [`internal/identity`](internal/identity).
@@ -391,7 +395,9 @@ What it does not:
   editor, an interpreter). MMA warns about the ones it knows; the approver
   decides.
 - **Labels and self-declared identity are claims.** They are shown, marked as
-  such, never trusted.
+  such, never trusted, and never keep one caller from another: threads of the
+  same Unix user share their sessions unless a verified provider tells them
+  apart.
 - **Revoking does not stop running commands**, as with sudo.
 
 ## Coming from amp-sudo

@@ -311,8 +311,9 @@ func randomCode() (string, error) {
 	return string(b), nil
 }
 
-// Create stores a new request. An earlier pending request of the same caller
-// is withdrawn, so the approver sees one request per caller.
+// Create stores a new request. An earlier pending request of the same caller,
+// with the same self-declared values, is withdrawn, so the approver sees one
+// request per caller.
 func (s *Service) Create(id identity.Identity, in NewRequest) (*Request, error) {
 	r, err := s.prepare(id, in)
 	if err != nil {
@@ -328,7 +329,7 @@ func (s *Service) Create(id identity.Identity, in NewRequest) (*Request, error) 
 			if old.Status != Pending {
 				continue
 			}
-			if old.Key == r.Key {
+			if old.Key == r.Key && old.Identity.Full() == id.Full() {
 				if err := s.finish(now, ev, old, Withdrawn, EvRequestWithdrawn, map[string]any{"by": "replaced", "replaced_by_new_request": true}); err != nil {
 					return err
 				}
