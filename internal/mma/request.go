@@ -72,6 +72,8 @@ type Request struct {
 	Created  int64           `json:"created"`
 	Expires  int64           `json:"expires"`
 	Warnings []string        `json:"warnings,omitempty"`
+	// Seq orders requests made within the same second; it is not shown.
+	Seq int64 `json:"seq"`
 	// Hash covers everything the approver is shown. Decisions name it, and a
 	// signed decision signs it, so an approval covers exactly this request.
 	Hash string `json:"hash"`

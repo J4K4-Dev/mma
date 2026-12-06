@@ -140,7 +140,12 @@ func (s *Service) all() ([]*Request, error) {
 		}
 		out = append(out, r)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Created < out[j].Created })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Created != out[j].Created {
+			return out[i].Created < out[j].Created
+		}
+		return out[i].Seq < out[j].Seq
+	})
 	return out, nil
 }
 
@@ -344,6 +349,9 @@ func (s *Service) Create(id identity.Identity, in NewRequest) (*Request, error) 
 		}
 		r.Nonce = hex.EncodeToString(nonce)
 		r.Created = now.Unix()
+		for _, old := range rs {
+			r.Seq = max(r.Seq, old.Seq+1)
+		}
 		r.Expires = now.Add(s.Cfg.RequestTTL.Duration).Unix()
 		r.Status = Pending
 		r.Hash = r.ComputeHash()
