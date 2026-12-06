@@ -243,7 +243,7 @@ Providers add more, in the configured order:
 |---|---|---|
 | `amp-thread` | Amp thread ID from `--thread` or `$AMP_THREAD_ID` | Self-declared |
 | `label` | Agent name from `--as` or `$MMA_AGENT` | Self-declared |
-| `tailscale` | Peer host name of a Tailscale SSH session, from the process tree and `tailscale whois`. If `amp_thread_hostname` matches it, its first group becomes a **verified** thread ID that overrides a declared one. | Verified |
+| `tailscale` | The peer node's stable ID of a Tailscale SSH session, from the process tree and `tailscale whois`. The peer's host name is added as `tailscale-host`, self-declared, because the peer chooses it. If `amp_thread_hostname` matches the host name, its first group becomes a **verified** thread ID that overrides a declared one; use it only when the tailnet lets just that thread's device take that name. A session whose peer whois cannot name is refused. | Verified (node ID) |
 | `unit` | The systemd unit (from `units`) whose main PID is an ancestor of the caller, such as an agent runner service | Verified |
 
 Requests and sessions belong to the caller's key: the Unix user plus the

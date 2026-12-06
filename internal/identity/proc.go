@@ -113,23 +113,38 @@ func (u Unit) Identify(c Caller, id *Identity) error {
 // Tailscale identifies callers that came in through Tailscale SSH. It looks
 // for the "tailscaled be-child ssh" process among the caller's ancestors,
 // checks that its parent is a root process started by the running tailscaled,
-// and asks "tailscale whois" for the peer's host name. The caller cannot
-// forge this: it comes from the process tree and from tailscaled.
+// and asks "tailscale whois" for the peer. The caller cannot forge this: it
+// comes from the process tree and from tailscaled.
+//
+// The verified attribute is the peer node's stable ID, which tailscale
+// assigns and the peer cannot choose. Its host name is chosen by the peer and
+// may be shared by several nodes, so it is only shown, as a self-declared
+// "tailscale-host" attribute. When whois cannot name the node, the call fails.
 //
 // When ThreadHostname is set and the peer's host name matches it, its first
 // group becomes a verified Amp thread ID ("T-" + group), which replaces any
-// self-declared one.
+// self-declared one. It is verified as far as the tailnet lets only that
+// thread's device use that name; the key still holds the node ID.
 type Tailscale struct {
 	Proc           Proc
 	TailscaledPID  func() int
 	Tailscaled     string // path of the tailscaled binary
-	Whois          func(ip string) (string, error)
+	Whois          func(ip string) (Peer, error)
 	ThreadHostname *regexp.Regexp
 }
 
 func (Tailscale) Name() string { return "tailscale" }
 
 var hostRE = regexp.MustCompile(`[^A-Za-z0-9.-]`)
+
+var stableIDRE = regexp.MustCompile(`^[A-Za-z0-9]{1,64}$`)
+
+// Peer is what tailscaled says about a peer: its node's stable ID and the
+// host name the peer reports.
+type Peer struct {
+	StableID string
+	Hostname string
+}
 
 func (t Tailscale) Identify(c Caller, id *Identity) error {
 	tsd := t.TailscaledPID()
@@ -155,17 +170,24 @@ func (t Tailscale) Identify(c Caller, id *Identity) error {
 				ip = v
 			}
 		}
-		host := "unknown"
-		if ip != "" {
-			if h, err := t.Whois(ip); err == nil && h != "" {
-				host = h
-			}
+		if ip == "" {
+			return fmt.Errorf("tailscale SSH session without --remote-ip")
 		}
-		host = hostRE.ReplaceAllString(host, "")
+		peer, err := t.Whois(ip)
+		if err != nil {
+			return fmt.Errorf("tailscale whois %s: %w", ip, err)
+		}
+		if !stableIDRE.MatchString(peer.StableID) {
+			return fmt.Errorf("tailscale whois %s: no node ID", ip)
+		}
+		host := hostRE.ReplaceAllString(peer.Hostname, "")
 		if len(host) > 80 {
 			host = host[:80]
 		}
-		id.Set(Attr{Kind: "tailscale", Value: host, Verified: true})
+		id.Set(Attr{Kind: "tailscale", Value: peer.StableID, Verified: true})
+		if host != "" {
+			id.Set(Attr{Kind: "tailscale-host", Value: host})
+		}
 		if t.ThreadHostname != nil {
 			if m := t.ThreadHostname.FindStringSubmatch(host); len(m) > 1 && ThreadRE.MatchString("T-"+m[1]) {
 				id.Set(Attr{Kind: "amp-thread", Value: "T-" + m[1], Verified: true})
@@ -176,19 +198,20 @@ func (t Tailscale) Identify(c Caller, id *Identity) error {
 	return nil
 }
 
-// TailscaleWhois asks the local tailscaled for a peer's host name.
-func TailscaleWhois(ip string) (string, error) {
+// TailscaleWhois asks the local tailscaled about a peer.
+func TailscaleWhois(ip string) (Peer, error) {
 	out, err := exec.Command("tailscale", "whois", "--json", ip).Output()
 	if err != nil {
-		return "", err
+		return Peer{}, err
 	}
 	var w struct {
 		Node struct {
+			StableID string
 			Hostinfo struct{ Hostname string }
 		}
 	}
 	if err := json.Unmarshal(out, &w); err != nil {
-		return "", err
+		return Peer{}, err
 	}
-	return w.Node.Hostinfo.Hostname, nil
+	return Peer{StableID: w.Node.StableID, Hostname: w.Node.Hostinfo.Hostname}, nil
 }

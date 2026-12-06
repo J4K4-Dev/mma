@@ -40,11 +40,16 @@ func tailscale(root string) Tailscale {
 		Proc:          Proc{Root: root},
 		TailscaledPID: func() int { return 100 },
 		Tailscaled:    tsd,
-		Whois: func(ip string) (string, error) {
-			if ip == "100.1.2.3" {
-				return "amp-orb-t-0000aaaa-0000-0000-0000-000000000001", nil
+		Whois: func(ip string) (Peer, error) {
+			switch ip {
+			case "100.1.2.3":
+				return Peer{StableID: "nORB1CNTRL", Hostname: "amp-orb-t-0000aaaa-0000-0000-0000-000000000001"}, nil
+			case "100.9.9.9":
+				return Peer{StableID: "nLAPTOP1CNTRL", Hostname: "laptop"}, nil
+			case "100.8.8.8": // another device that calls itself laptop
+				return Peer{StableID: "nLAPTOP2CNTRL", Hostname: "laptop"}, nil
 			}
-			return "laptop", nil
+			return Peer{}, fmt.Errorf("no peer %s", ip)
 		},
 		ThreadHostname: regexp.MustCompile(`^amp-orb-t-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$`),
 	}
@@ -79,8 +84,8 @@ func TestTailscaleThreadIsVerified(t *testing.T) {
 			t.Fatalf("thread = %q", id.Get("amp-thread"))
 		}
 		for _, a := range id.Attrs {
-			if !a.Verified {
-				t.Fatalf("unverified attribute %+v", a)
+			if a.Verified != (a.Kind != "tailscale-host") {
+				t.Fatalf("attribute %+v", a)
 			}
 		}
 	}
@@ -91,8 +96,28 @@ func TestTailscaleOtherPeer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if id.Get("tailscale") != "laptop" || id.Get("amp-thread") != "" {
+	if id.Get("tailscale") != "nLAPTOP1CNTRL" || id.Get("tailscale-host") != "laptop" || id.Get("amp-thread") != "" {
 		t.Fatalf("got %+v", id.Attrs)
+	}
+}
+
+// Host names are chosen by the peer: two devices with the same name are two
+// callers, keyed by their node IDs, and a peer that whois cannot name is
+// refused instead of becoming "unknown" (MMA-TAILSCALE-HOSTNAME).
+func TestTailscaleKeyedByNode(t *testing.T) {
+	a, err := Resolve(Caller{UID: 1001, PID: 400}, []Provider{tailscale(sshTree(t, "100.9.9.9"))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Resolve(Caller{UID: 1001, PID: 400}, []Provider{tailscale(sshTree(t, "100.8.8.8"))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Key() == b.Key() {
+		t.Fatalf("two devices named laptop share the key %q", a.Key())
+	}
+	if _, err := Resolve(Caller{UID: 1001, PID: 400}, []Provider{tailscale(sshTree(t, "100.7.7.7"))}); err == nil {
+		t.Fatal("a peer whois cannot name was accepted")
 	}
 }
 
