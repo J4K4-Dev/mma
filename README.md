@@ -218,7 +218,7 @@ group or others, and `--config` is refused through sudo.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `state_dir` | `/run/mma` | Requests and grants, one JSON file each, root only. |
+| `state_dir` | `/run/mma` | Requests and grants, one JSON file each, root only. It, its `requests` directory, its `.lock` and every directory above them must be root's and not writable by group or others, also after resolving symlinks. |
 | `log` | `/var/lib/mma/audit.log` | Audit log, one JSON object per line. MMA creates its directory (root, 0700). It and every directory above it must be root's and not writable by group or others, so `/var/log` on Debian and Ubuntu (`root:syslog 0775`) is refused. |
 | `path` | `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` | PATH for resolving programs and for the commands. |
 | `request_ttl` | `15m` | How long a request waits for a decision. |
@@ -378,8 +378,8 @@ What MMA guarantees:
 - **The environment is fixed.** Commands run as root never see the caller's
   environment variables.
 - **Fail closed.** Nothing is created, decided or run unless its audit log entry
-  was written and synced first. Configuration, approver keys and the audit log
-  must be root's.
+  was written and synced first. Configuration, approver keys, the state
+  directory and the audit log must be root's.
 - **Only the agent and approver subcommands run through sudo.** `keygen` and
   `sign` refuse when `SUDO_UID` is set, and `keygen` creates new files only: it
   never overwrites a file and never writes through a symlink.

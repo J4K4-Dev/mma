@@ -58,12 +58,25 @@ func (s *Service) dir() string { return filepath.Join(s.Cfg.StateDir, "requests"
 
 // tx runs fn under the state lock, after expiring what is due. Hooks run after
 // the lock is released, so a slow hook never blocks other callers.
+//
+// The state decides what runs as root, so the state directory, its requests
+// directory and its lock must be root's along the whole path, also when
+// state_dir is configured somewhere else than /run/mma.
 func (s *Service) tx(fn func(now time.Time, ev *[]Event) error) error {
+	lock := filepath.Join(s.Cfg.StateDir, ".lock")
+	if err := s.trusted(s.Cfg.StateDir); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(s.dir(), 0o700); err != nil {
 		return err
 	}
 	_ = os.Chmod(s.Cfg.StateDir, 0o700)
-	f, err := os.OpenFile(filepath.Join(s.Cfg.StateDir, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	for _, p := range []string{s.Cfg.StateDir, s.dir(), lock} {
+		if err := s.trusted(p); err != nil {
+			return err
+		}
+	}
+	f, err := os.OpenFile(lock, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return err
 	}
@@ -82,6 +95,16 @@ func (s *Service) tx(fn func(now time.Time, ev *[]Event) error) error {
 		s.runHooks(e)
 	}
 	return err
+}
+
+func (s *Service) trusted(p string) error {
+	if s.Trusted == nil {
+		return nil
+	}
+	if err := s.Trusted(p); err != nil {
+		return fmt.Errorf("state directory: %w", err)
+	}
+	return nil
 }
 
 func (s *Service) load(code string) (*Request, error) {

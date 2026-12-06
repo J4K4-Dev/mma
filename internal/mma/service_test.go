@@ -578,3 +578,31 @@ func TestSelfDeclaredIsNotIdentity(t *testing.T) {
 		t.Fatalf("another thread's pending request is %s", got.Status)
 	}
 }
+
+// The state decides what runs as root, so a state_dir that someone other than
+// root could change is refused before anything is read or written
+// (MMA-STATE-DIR-TRUST).
+func TestStateDirTrusted(t *testing.T) {
+	e := newEnv(t)
+	checked := map[string]bool{}
+	e.svc.Trusted = func(p string) error {
+		checked[p] = true
+		if p == e.svc.Cfg.StateDir {
+			return errors.New("writable by the agent")
+		}
+		return nil
+	}
+	if _, err := e.svc.Create(e.agent, NewRequest{Kind: Session, Label: "x", Cwd: "/"}); err == nil {
+		t.Fatal("request stored in an untrusted state directory")
+	}
+	if _, err := os.Stat(e.svc.Cfg.StateDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("untrusted state directory was created: %v", err)
+	}
+	e.svc.Trusted = func(p string) error { checked[p] = true; return nil }
+	e.create(NewRequest{Kind: Session, Label: "x"})
+	for _, p := range []string{e.svc.Cfg.StateDir, filepath.Join(e.svc.Cfg.StateDir, "requests"), filepath.Join(e.svc.Cfg.StateDir, ".lock")} {
+		if !checked[p] {
+			t.Errorf("%s was not checked", p)
+		}
+	}
+}
