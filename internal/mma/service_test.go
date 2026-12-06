@@ -517,3 +517,43 @@ func TestProgramSymlinkResolved(t *testing.T) {
 		}
 	}
 }
+
+// A session is bound to the directory it was asked from: make, git and the
+// like run files from their working directory, so an approval for "make" in
+// /srv/app must not run "make" in the agent's own directory (MMA-CWD-WARN).
+func TestSessionCwdBound(t *testing.T) {
+	e := newEnv(t)
+	r := e.create(NewRequest{Kind: Session, Label: "x", Allow: [][]string{{"docker", "ps"}}, Cwd: "/srv/app"})
+	if r.Cwd != "/srv/app" || !strings.Contains(r.Describe(), "/srv/app") {
+		t.Fatalf("session cwd %q not shown:\n%s", r.Cwd, r.Describe())
+	}
+	c := *r
+	c.Cwd = "/home/agent"
+	if c.ComputeHash() == r.Hash {
+		t.Fatal("the hash does not cover the session's cwd")
+	}
+	e.approve(r, 0)
+	key := e.agent.Key()
+	if _, _, err := e.svc.AuthorizeExec(key, []string{"docker", "ps"}, "/home/agent"); !errors.Is(err, ErrNoSession) {
+		t.Fatalf("ran in another directory: %v", err)
+	}
+	got, _, err := e.svc.AuthorizeExec(key, []string{"docker", "ps"}, "/srv/app")
+	if err != nil || got.Cwd != "/srv/app" {
+		t.Fatalf("in the session's directory: %v", err)
+	}
+	if _, err := e.svc.Create(e.agent, NewRequest{Kind: Session, Label: "x", Cwd: "rel"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("relative session cwd: %v", err)
+	}
+}
+
+// One-shot commands get warnings, too.
+func TestOnceWarnings(t *testing.T) {
+	e := newEnv(t)
+	if err := os.WriteFile(e.path("make"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := e.create(NewRequest{Kind: Once, Label: "x", Commands: [][]string{{"make", "install"}}, Cwd: "/srv"})
+	if len(r.Warnings) == 0 || !strings.Contains(r.Describe(), "WARNING") {
+		t.Fatalf("no warning for a one-shot make:\n%s", r.Describe())
+	}
+}

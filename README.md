@@ -98,14 +98,19 @@ echo '{"kind":"once","label":"Rotate logs","commands":[["logrotate","-f","/etc/l
 
 | Command | What it does |
 |---|---|
-| `mma session [-m MIN] [--allow PATTERN]... LABEL...` | Ask for a root session (default 5, max 30 minutes). Without `--allow` it is unscoped. |
+| `mma session [-m MIN] [--allow PATTERN]... LABEL...` | Ask for a root session (default 5, max 30 minutes) in the current directory. Without `--allow` it is unscoped. |
 | `mma once LABEL... -- COMMAND [ARG...]` | Ask to run one exact command once, in the current directory. |
 | `mma request --json` | Ask with a JSON request on stdin: `{"kind":"session"\|"once","label":…,"minutes":…,"allow":[[…]],"commands":[[…]]}`. |
 | `mma wait [CODE]` | Block until the request is approved (exit 0), rejected (3) or gone (4: expired, withdrawn, ended). Without a code: the pending request, else the newest. |
 | `mma status` | The caller's requests and sessions, with what each session allows. |
-| `mma exec COMMAND [ARG...]` | Run a command as root in an open session (`exec`, so stdio, TTY, signals and exit code are the command's). Exit 77 when no session allows it. |
+| `mma exec COMMAND [ARG...]` | Run a command as root in an open session, from the directory the session was approved for (`exec`, so stdio, TTY, signals and exit code are the command's). Exit 77 when no session allows it. |
 | `mma run CODE` | Run an approved one-shot request. It is marked used before it starts; one command is `exec`ed, several run in order and stop at the first failure, with its exit code. |
 | `mma close` | End the caller's sessions and approved one-shot requests and withdraw its pending request. Needs no approval. |
+
+Every request records the directory it was made in. The approver sees it, the
+hash covers it, and commands run there: `mma exec` refuses to run from any other
+directory, because programs such as `make` and `git` run files they find in their
+working directory.
 
 Each caller has at most one pending request; a new one withdraws the previous.
 Program names are resolved with MMA's own `path` setting, never the caller's
@@ -139,7 +144,7 @@ mma grant log [LINES]            # the audit log
 looks like this:
 
 ```
-Request K7Q2: root session for 10 min
+Request K7Q2: root session for 10 min, in /srv/ente
   Label (written by the agent): "Restart and check the Ente containers"
   Asked by: user agent, amp-thread T-01a24b0d-… (self-declared)
   Allows, as root, commands matching:
@@ -199,7 +204,9 @@ with a space, use `?` or send the pattern as a JSON array with `mma request --js
 MMA warns about patterns that are root in disguise, such as `docker *`,
 `docker run **`, `docker exec * **`, `systemctl *`, `systemctl edit *`, shells,
 interpreters, editors, pagers, `env`, `find`, `cp * *`, `apt-get install *` and
-other known tools. The list knows common tools; no warning does not prove a
+other known tools, and about programs that run code from their working
+directory (`make`, `git`, `npm`, `pip`, `cargo`, `go` and other build tools),
+even with fixed arguments. One-shot commands get the same warnings. The list knows common tools; no warning does not prove a
 pattern is safe. MMA itself can never be the program of a pattern or a one-shot
 command.
 
@@ -351,7 +358,8 @@ What MMA guarantees:
 - **Approval is bound to what was shown.** Every decision names the request's
   hash; `mma grant ok` shows the text and asks for "yes", or needs `--hash` when
   not on a terminal. One-shot requests run exactly the approved argv, in the
-  approved directory, once.
+  approved directory, once; session commands run only in the session's approved
+  directory.
 - **Programs can't change after approval.** Programs of patterns and one-shot
   commands are resolved to the real file behind any symlink; that path is what
   the approver sees, what the hash covers and what runs. It must be root-owned

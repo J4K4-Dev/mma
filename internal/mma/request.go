@@ -64,7 +64,7 @@ type Request struct {
 	Label    string            `json:"label"`
 	Identity identity.Identity `json:"identity"`
 	Key      string            `json:"key"`
-	// Cwd is where one-shot commands run.
+	// Cwd is where the commands run: the requester's working directory.
 	Cwd      string          `json:"cwd,omitempty"`
 	Commands [][]string      `json:"commands,omitempty"`
 	Allow    []scope.Pattern `json:"allow,omitempty"`
@@ -123,7 +123,7 @@ func (r *Request) Describe() string {
 	var b strings.Builder
 	switch r.Kind {
 	case Session:
-		fmt.Fprintf(&b, "Request %s: root session for %d min\n", r.Code, r.Minutes)
+		fmt.Fprintf(&b, "Request %s: root session for %d min, in %s\n", r.Code, r.Minutes, scope.Quote(r.Cwd))
 	case Once:
 		fmt.Fprintf(&b, "Request %s: run once, in %s\n", r.Code, scope.Quote(r.Cwd))
 	}

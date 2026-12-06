@@ -197,6 +197,7 @@ type NewRequest struct {
 	Allow    [][]string `json:"allow,omitempty"`
 	Commands [][]string `json:"commands,omitempty"`
 	// Cwd is set by MMA to the caller's working directory, not by the agent.
+	// Every command of the request runs there.
 	Cwd string `json:"-"`
 }
 
@@ -224,6 +225,12 @@ func (s *Service) prepare(id identity.Identity, in NewRequest) (*Request, error)
 		return nil, err
 	}
 	r := &Request{Kind: in.Kind, Label: in.Label, Identity: id, Key: id.Key()}
+	// Commands run in the caller's working directory, which decides what
+	// make, git and the like read; it is shown, hashed and enforced.
+	if !filepath.IsAbs(in.Cwd) {
+		return nil, invalid("working directory %q is not absolute", in.Cwd)
+	}
+	r.Cwd = filepath.Clean(in.Cwd)
 	switch in.Kind {
 	case Session:
 		if len(in.Commands) > 0 {
@@ -274,10 +281,6 @@ func (s *Service) prepare(id identity.Identity, in NewRequest) (*Request, error)
 		if len(in.Commands) > MaxCommands {
 			return nil, invalid("more than %d commands", MaxCommands)
 		}
-		if !filepath.IsAbs(in.Cwd) {
-			return nil, invalid("working directory %q is not absolute", in.Cwd)
-		}
-		r.Cwd = filepath.Clean(in.Cwd)
 		for _, c := range in.Commands {
 			argv, err := CheckArgv(c, s.Cfg.Path)
 			if err != nil {
@@ -287,6 +290,7 @@ func (s *Service) prepare(id identity.Identity, in NewRequest) (*Request, error)
 				return nil, err
 			}
 			r.Commands = append(r.Commands, argv)
+			r.Warnings = append(r.Warnings, scope.CommandWarnings(argv)...)
 		}
 	default:
 		return nil, invalid("kind must be %q or %q", Session, Once)
@@ -355,9 +359,8 @@ func (s *Service) Create(id identity.Identity, in NewRequest) (*Request, error) 
 		r.Expires = now.Add(s.Cfg.RequestTTL.Duration).Unix()
 		r.Status = Pending
 		r.Hash = r.ComputeHash()
-		extra := map[string]any{"minutes": r.Minutes, "warnings": r.Warnings}
+		extra := map[string]any{"minutes": r.Minutes, "warnings": r.Warnings, "cwd": r.Cwd}
 		if r.Kind == Once {
-			extra["cwd"] = r.Cwd
 			extra["commands"] = r.Commands
 		} else {
 			allow := []string{}
@@ -592,8 +595,8 @@ func (s *Service) Poll(key, code string) (int, *Request, error) {
 	return WaitGone, r, nil
 }
 
-// AuthorizeExec checks that an open session of the caller allows argv and
-// logs the command. It returns the session and argv with its program
+// AuthorizeExec checks that an open session of the caller allows argv in the
+// working directory cwd, which must be the session's, and logs the command. It returns the session and argv with its program
 // resolved; the caller then runs exactly that argv.
 func (s *Service) AuthorizeExec(key string, argv []string, cwd string) (*Request, []string, error) {
 	argv, err := CheckArgv(argv, s.Cfg.Path)
@@ -606,12 +609,16 @@ func (s *Service) AuthorizeExec(key string, argv []string, cwd string) (*Request
 		if err != nil {
 			return err
 		}
-		open := 0
+		open, here := 0, 0
 		for _, r := range rs {
 			if r.Kind != Session || r.Key != key || !r.Open(now) {
 				continue
 			}
 			open++
+			if r.Cwd != cwd {
+				continue
+			}
+			here++
 			if r.Unscoped() || scope.AnyMatch(r.Allow, argv) {
 				if !r.Unscoped() {
 					// The program was checked at request time; check again,
@@ -629,6 +636,9 @@ func (s *Service) AuthorizeExec(key string, argv []string, cwd string) (*Request
 		if out == nil {
 			if open == 0 {
 				return fmt.Errorf("%w: there is no open session. Ask for one: mma session LABEL", ErrNoSession)
+			}
+			if here == 0 {
+				return fmt.Errorf("%w: your open sessions were approved for another working directory; run mma exec from there (see: mma status)", ErrNoSession)
 			}
 			return fmt.Errorf("%w: %s matches none of the patterns of your open sessions (see: mma status)", ErrNoSession, scope.Command(argv))
 		}

@@ -28,13 +28,14 @@ import (
 
 const usage = `usage, agent side (runs itself through sudo when not root):
   mma session [-m MINUTES] [--allow PATTERN]... LABEL...
-                               ask for a root session; without --allow any command is allowed
+                               ask for a root session in the current directory;
+                               without --allow any command is allowed
   mma once LABEL... -- COMMAND [ARG...]
                                ask to run one exact command once
   mma request --json           ask with a JSON request on standard input (several commands)
   mma wait [CODE]              block until approved (0), rejected (3) or gone (4)
   mma status                   your requests and sessions
-  mma exec COMMAND [ARG...]    run a command as root in your open session
+  mma exec COMMAND [ARG...]    run a command as root in your open session, from its directory
   mma run CODE                 run an approved one-shot request
   mma close                    end your sessions, withdraw your pending request
 
@@ -394,7 +395,7 @@ func status(svc *mma.Service, key string) error {
 	}
 	now := svc.Now()
 	for _, r := range rs {
-		line := fmt.Sprintf("%s %s %s: %q", r.Code, r.Kind, r.Status, r.Label)
+		line := fmt.Sprintf("%s %s %s in %s: %q", r.Code, r.Kind, r.Status, scope.Quote(r.Cwd), r.Label)
 		if r.Open(now) {
 			line += ", " + timeLeft(r, now)
 		}
@@ -472,8 +473,11 @@ func execSession(svc *mma.Service, cfg *mma.Config, key string, args []string) e
 		return fail(2, "usage: mma exec COMMAND [ARG...]")
 	}
 	cwd, _ := os.Getwd()
-	_, argv, err := svc.AuthorizeExec(key, args, cwd)
+	r, argv, err := svc.AuthorizeExec(key, args, cwd)
 	if err != nil {
+		return err
+	}
+	if err := os.Chdir(r.Cwd); err != nil {
 		return err
 	}
 	return syscall.Exec(argv[0], argv, childEnv(cfg))

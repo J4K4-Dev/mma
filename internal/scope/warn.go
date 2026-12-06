@@ -27,6 +27,12 @@ var rootWithWildcards = set(
 	"openssl", "iptables", "ip6tables", "nft", "ip", "sysctl", "modprobe", "insmod", "kill", "pkill",
 )
 
+// Programs that read code or configuration from their working directory
+// (Makefile, .git/config hooks, package.json scripts, setup.py, build.rs,
+// go generate, ...), so even fixed arguments run the caller's files as root.
+var cwdCode = set("make", "gmake", "git", "npm", "npx", "yarn", "pnpm", "bun", "pip", "pip3", "cargo", "go",
+	"composer", "bundle", "rake", "mvn", "gradle", "ant", "cmake", "ninja", "meson", "just", "task")
+
 // Container runtimes: these subcommands are root on the host
 // (docker run -v /:/host --privileged, docker exec, docker cp, ...).
 var containerTools = set("docker", "podman", "nerdctl")
@@ -66,23 +72,35 @@ func Warnings(p Pattern) []string {
 	if len(p) == 0 {
 		return nil
 	}
-	prog := filepath.Base(p[0])
-	rest := p[1:]
+	return warnings(p[0], p[1:], p.String(), hasWildcard)
+}
+
+// CommandWarnings is Warnings for one exact command of a one-shot request.
+func CommandWarnings(argv []string) []string {
+	if len(argv) == 0 {
+		return nil
+	}
+	return warnings(argv[0], argv[1:], Command(argv), func(string) bool { return false })
+}
+
+func warnings(program string, rest []string, shown string, wildcard func(string) bool) []string {
+	prog := filepath.Base(program)
 	wild := false
 	for _, el := range rest {
-		if hasWildcard(el) {
+		if wildcard(el) {
 			wild = true
 		}
 	}
-	shown := p.String()
 	switch {
 	case alwaysRoot[prog] || strings.HasPrefix(prog, "python"):
 		return []string{fmt.Sprintf("%s: %s can start a root shell or run any code; this is effectively unscoped root", shown, prog)}
+	case cwdCode[prog]:
+		return []string{fmt.Sprintf("%s: %s runs code and reads configuration from the working directory (Makefile, .git/config, package scripts, ...); as root it runs whatever is there", shown, prog)}
 	case containerTools[prog]:
 		if len(rest) == 0 {
 			return nil
 		}
-		if hasWildcard(rest[0]) {
+		if wildcard(rest[0]) {
 			return []string{fmt.Sprintf("%s: any %s subcommand, including \"run -v /:/host --privileged\"; this is effectively unscoped root", shown, prog)}
 		}
 		if containerRoot[rest[0]] || strings.HasPrefix(rest[0], "-") {
@@ -92,7 +110,7 @@ func Warnings(p Pattern) []string {
 		if len(rest) == 0 {
 			return nil
 		}
-		if hasWildcard(rest[0]) {
+		if wildcard(rest[0]) {
 			return []string{fmt.Sprintf("%s: any systemctl subcommand, including \"edit\" and \"link\", which run any code as root", shown)}
 		}
 		if systemctlRoot[rest[0]] {

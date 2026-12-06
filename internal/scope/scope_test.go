@@ -113,6 +113,14 @@ func TestWarnings(t *testing.T) {
 		"/usr/bin/python3.12 /opt/x.py",
 		"/usr/bin/cp * *",
 		"/usr/bin/apt-get install *",
+		// Fixed arguments, but the program runs files from the working
+		// directory (MMA-CWD-WARN).
+		"/usr/bin/make",
+		"/usr/bin/git status",
+		"/usr/bin/npm install",
+		"/usr/bin/pip install .",
+		"/usr/bin/cargo build",
+		"/usr/bin/go generate",
 	}
 	for _, s := range warn {
 		if w := Warnings(Parse(s)); len(w) == 0 {
@@ -129,6 +137,29 @@ func TestWarnings(t *testing.T) {
 	for _, s := range quiet {
 		if w := Warnings(Parse(s)); len(w) != 0 {
 			t.Errorf("unexpected warning for %q: %s", s, strings.Join(w, "; "))
+		}
+	}
+}
+
+// One-shot commands get the same warnings as patterns (MMA-CWD-WARN), and an
+// asterisk in an exact argument is not a wildcard.
+func TestCommandWarnings(t *testing.T) {
+	for _, argv := range [][]string{
+		{"/usr/bin/make", "install"},
+		{"/usr/bin/git", "pull"},
+		{"/usr/bin/bash", "-c", "id"},
+		{"/usr/bin/docker", "run", "x"},
+	} {
+		if w := CommandWarnings(argv); len(w) == 0 {
+			t.Errorf("no warning for %q", argv)
+		}
+	}
+	for _, argv := range [][]string{
+		{"/usr/bin/docker", "restart", "web"},
+		{"/usr/bin/cp", "/etc/a*", "/etc/b"},
+	} {
+		if w := CommandWarnings(argv); len(w) != 0 {
+			t.Errorf("unexpected warning for %q: %s", argv, strings.Join(w, "; "))
 		}
 	}
 }
