@@ -38,3 +38,17 @@ events = ["request.created"]
 command = ["/usr/local/lib/mma/notify"]
 user = "nobody"          # run without root; default is root
 timeout = "10s"
+
+# Warning rules: shown under each command or session pattern that can run what
+# "match" matches (--allow pattern syntax). MMA has none built in. (example)
+[[warnings]]
+match = "docker volume rm **"
+warning = "deletes the volume and its data"
+
+[[warnings]]
+match = "docker run **"
+warning = "a container can mount / or run --privileged: root on the host"
+
+[[warnings]]
+match = "systemctl edit **"
+warning = "opens an editor as root"

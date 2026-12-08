@@ -71,6 +71,11 @@ type Request struct {
 	Minutes  int             `json:"minutes,omitempty"`
 	Created  int64           `json:"created"`
 	Expires  int64           `json:"expires"`
+	// Warnings[i] are the configured warnings for Commands[i] (one-shot) or
+	// Allow[i] (session), fixed when the request is made. They come from the
+	// approver's configuration, not the agent, and are outside the hash: they
+	// change neither what an approval covers nor what runs.
+	Warnings [][]string `json:"warnings,omitempty"`
 	// Seq orders requests made within the same second; it is not shown.
 	Seq int64 `json:"seq"`
 	// Hash covers everything the approver is shown. Decisions name it, and a
@@ -141,10 +146,17 @@ func (r *Request) Format(color bool) string {
 }
 
 // Scope is the "runs" or "allows" lines of Format: what the request lets the
-// agent run as root.
+// agent run as root, each command or pattern followed by its warnings.
 func (r *Request) Scope(color bool) string {
 	var b strings.Builder
 	line := func(name, value string) { fmt.Fprintf(&b, "  %-7s%s\n", name, value) }
+	warn := func(i int) {
+		if i < len(r.Warnings) {
+			for _, w := range r.Warnings[i] {
+				line("", Paint(color, "1;33", "⚠ "+w))
+			}
+		}
+	}
 	switch {
 	case r.Kind == Once:
 		for i, c := range r.Commands {
@@ -156,6 +168,7 @@ func (r *Request) Scope(color bool) string {
 				prefix = fmt.Sprintf("%d. ", i+1)
 			}
 			line(name, prefix+scope.Command(c))
+			warn(i)
 		}
 	case r.Unscoped():
 		line("allows", Paint(color, "1;31", "ANY command"))
@@ -166,6 +179,7 @@ func (r *Request) Scope(color bool) string {
 				name = "allows"
 			}
 			line(name, p.String())
+			warn(i)
 		}
 	}
 	return b.String()

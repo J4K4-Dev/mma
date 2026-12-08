@@ -221,6 +221,72 @@ func TestOnce(t *testing.T) {
 	}
 }
 
+func TestWarningRules(t *testing.T) {
+	e := newEnv(t)
+	e.svc.Cfg.Warnings = []WarningRule{
+		{Match: "docker volume rm **", Warning: "deletes the volume's data"},
+		{Match: "docker * --privileged **", Warning: "privileged container"},
+		{Match: "not-installed **", Warning: "never shown"},
+	}
+	if err := e.svc.Cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	once := e.create(NewRequest{Kind: Once, Label: "Clean up", Commands: [][]string{
+		{"docker", "volume", "ls"},
+		{"docker", "volume", "rm", "old"},
+	}})
+	docker := e.path("docker")
+	want := "  runs   1. " + docker + " volume ls\n" +
+		"         2. " + docker + " volume rm old\n" +
+		"         ⚠ deletes the volume's data\n"
+	if got := once.Scope(false); got != want {
+		t.Fatalf("one-shot scope:\n%s\nwant:\n%s", got, want)
+	}
+	// Warnings change neither the hash nor what runs.
+	c := *once
+	c.Warnings = nil
+	if c.ComputeHash() != once.Hash {
+		t.Fatal("warnings change the hash")
+	}
+	e.approve(once, 0)
+	if got, err := e.svc.TakeOnce(e.agent.Key(), once.Code); err != nil || fmt.Sprint(got.Commands) != fmt.Sprint(once.Commands) {
+		t.Fatalf("took %q: %v", got.Commands, err)
+	}
+
+	// A rule applies to a pattern that allows a command it matches.
+	session := e.create(NewRequest{Kind: Session, Label: "Docker work", Allow: [][]string{
+		{"docker", "volume", "ls"},
+		{"docker", "**"},
+		{"docker", "volume", "rm", "*"},
+		{"docker", "*"},
+	}})
+	wantW := [][]string{nil, {"deletes the volume's data", "privileged container"}, {"deletes the volume's data"}, nil}
+	if fmt.Sprint(session.Warnings) != fmt.Sprint(wantW) {
+		t.Fatalf("session warnings = %q, want %q", session.Warnings, wantW)
+	}
+	if !strings.Contains(session.Describe(), "\n         "+docker+" **\n         ⚠ deletes the volume's data\n         ⚠ privileged container\n") {
+		t.Fatalf("warnings not under their pattern:\n%s", session.Describe())
+	}
+
+	// No rule, no warnings; unscoped sessions have no line to warn under.
+	e.svc.Cfg.Warnings = nil
+	if r := e.create(NewRequest{Kind: Once, Label: "x", Commands: [][]string{{"docker", "volume", "rm", "a"}}}); r.Warnings != nil {
+		t.Fatalf("warnings without rules: %q", r.Warnings)
+	}
+
+	for name, rule := range map[string]WarningRule{
+		"empty match":   {Match: " ", Warning: "x"},
+		"empty warning": {Match: "docker", Warning: ""},
+		"bad pattern":   {Match: "docker ** x", Warning: "x"},
+		"control char":  {Match: "docker", Warning: "a\x1b[2Kb"},
+	} {
+		e.svc.Cfg.Warnings = []WarningRule{rule}
+		if err := e.svc.Cfg.Validate(); err == nil {
+			t.Errorf("%s: validated", name)
+		}
+	}
+}
+
 func TestOnceLapses(t *testing.T) {
 	e := newEnv(t)
 	r := e.create(NewRequest{Kind: Once, Label: "x", Commands: [][]string{{"docker", "ps"}}})

@@ -174,6 +174,118 @@ func globMatch(pat, s string) bool {
 	return pi == len(p)
 }
 
+// Overlaps reports whether some command matches both p and q, such as
+// "docker **" and "docker volume rm *". Both programs must already be
+// resolved.
+func (p Pattern) Overlaps(q Pattern) bool {
+	if len(p) == 0 || len(q) == 0 || p[0] != q[0] {
+		return false
+	}
+	split := func(x Pattern) ([]string, bool) {
+		rest := x[1:]
+		if len(rest) > 0 && rest[len(rest)-1] == "**" {
+			return rest[:len(rest)-1], true
+		}
+		return rest, false
+	}
+	pa, ptail := split(p)
+	qa, qtail := split(q)
+	if len(pa) > len(qa) && !qtail || len(qa) > len(pa) && !ptail {
+		return false
+	}
+	for i := 0; i < len(pa) && i < len(qa); i++ {
+		if !argsOverlap(pa[i], qa[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// globToken is one unit of a glob: '*', '?' or a literal rune.
+type globToken struct {
+	wild rune // '*' or '?', or 0 for a literal
+	lit  rune
+}
+
+func tokenize(glob string) []globToken {
+	var out []globToken
+	r := []rune(glob)
+	for i := 0; i < len(r); i++ {
+		switch {
+		case r[i] == '*' || r[i] == '?':
+			out = append(out, globToken{wild: r[i]})
+		case r[i] == '\\' && i+1 < len(r):
+			i++
+			out = append(out, globToken{lit: r[i]})
+		default:
+			out = append(out, globToken{lit: r[i]})
+		}
+	}
+	return out
+}
+
+// argsOverlap reports whether some argument matches both globs under the
+// rules of matchArg, including that a glob starting with a wildcard never
+// matches an argument starting with "-". It searches the product of the two
+// globs' automata.
+func argsOverlap(a, b string) bool {
+	ta, tb := tokenize(a), tokenize(b)
+	noDash := len(ta) > 0 && ta[0].wild != 0 || len(tb) > 0 && tb[0].wild != 0
+	type state struct {
+		i, j    int
+		started bool
+	}
+	seen := map[state]bool{}
+	stack := []state{{}}
+	for len(stack) > 0 {
+		s := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if seen[s] {
+			continue
+		}
+		seen[s] = true
+		if s.i == len(ta) && s.j == len(tb) {
+			return true
+		}
+		// A star may match nothing.
+		if s.i < len(ta) && ta[s.i].wild == '*' {
+			stack = append(stack, state{s.i + 1, s.j, s.started})
+		}
+		if s.j < len(tb) && tb[s.j].wild == '*' {
+			stack = append(stack, state{s.i, s.j + 1, s.started})
+		}
+		if s.i == len(ta) || s.j == len(tb) {
+			continue
+		}
+		// Both globs consume one shared character.
+		x, y := ta[s.i], tb[s.j]
+		var c rune // the character both must accept; 0 when any will do
+		switch {
+		case x.wild == 0 && y.wild == 0:
+			if x.lit != y.lit {
+				continue
+			}
+			c = x.lit
+		case x.wild == 0:
+			c = x.lit
+		case y.wild == 0:
+			c = y.lit
+		}
+		if c == '-' && noDash && !s.started {
+			continue
+		}
+		ni, nj := s.i+1, s.j+1
+		if x.wild == '*' {
+			ni = s.i
+		}
+		if y.wild == '*' {
+			nj = s.j
+		}
+		stack = append(stack, state{ni, nj, true})
+	}
+	return false
+}
+
 // AnyMatch reports whether any pattern allows argv. An empty list allows
 // nothing; unscoped sessions are handled by the caller.
 func AnyMatch(ps []Pattern, argv []string) bool {

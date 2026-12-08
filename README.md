@@ -159,6 +159,39 @@ rest of `grant`, `decide`) uses the same layout. On a terminal the label is
 bold, the status colored, an unscoped session's "ANY command" red and the
 details dim. For scripts, `--json` prints the full request records instead.
 
+### Warning rules
+
+MMA ships without warnings. To have it point at commands you want to look at
+twice, add rules to `/etc/mma/config.toml`. `match` is a pattern in the
+[pattern syntax](#pattern-syntax), with the program resolved through `path`:
+
+```toml
+[[warnings]]
+match = "docker volume rm **"
+warning = "deletes the volume and its data"
+```
+
+The approval text shows each warning right under the command or pattern it
+matches (yellow on a terminal):
+
+```
+Pending    Clean up old volumes
+  allows /usr/bin/docker volume ls
+         /usr/bin/docker **
+         ⚠ deletes the volume and its data
+```
+
+A rule applies to a one-shot command it matches, and to a session pattern that
+allows at least one command it matches. So `docker **` and `docker volume rm *`
+get the warning above, while `docker volume ls` and `docker *` (one argument
+only) do not: a warning means this grant can run what the rule describes.
+Unscoped sessions get no rule warnings; "ANY command" already says it all.
+
+Warnings are fixed when the request is made and stored with it (`warnings` in
+the JSON, one list per command or pattern). They are not part of the hash and
+change nothing that runs: an approval covers the same request with or without
+them. A rule whose program is not installed matches nothing.
+
 Commands are shown as POSIX shell would read them. Control characters, escape
 sequences, bidirectional and invisible Unicode characters appear as `$'\x1b'` or
 `$'\u202e'`, so the text cannot hide what runs. Labels with such characters are
@@ -225,6 +258,7 @@ group or others, and `--config` is refused through sudo.
 | `units` | `[]` | systemd units for the `unit` identity provider. |
 | `[tailscale]` | | `tailscaled` path, `amp_thread_hostname` regex. |
 | `[[hooks]]` | | `events`, `command`, `user`, `timeout`; see below. |
+| `[[warnings]]` | none | `match`, `warning`; see [Warning rules](#warning-rules). |
 
 ## Identity
 
@@ -385,7 +419,8 @@ What it does not:
   unscoped means; the approval text says so.
 - **Some patterns are root in disguise** (`docker *`, `systemctl edit *`, an
   editor, an interpreter). MMA does not judge commands; the approver reads the
-  exact commands and patterns and decides.
+  exact commands and patterns and decides. Warning rules show only what the
+  approver configured; a command without a warning is not thereby safe.
 - **Labels and self-declared identity are claims.** They are shown, marked as
   such, never trusted, and never keep one caller from another: threads of the
   same Unix user share their sessions unless a verified provider tells them
@@ -412,7 +447,8 @@ go test ./...
 go vet ./...
 ```
 
-The tests cover pattern matching and validation, the approval text (escapes),
+The tests cover pattern matching and validation, the approval text (escapes,
+warning rules),
 argument and label validation, the decision path (self-approval,
 hash binding, signed decisions, replay, tampering), expiry of requests,
 sessions and one-shot grants, run-once, per-caller scoping, the Tailscale

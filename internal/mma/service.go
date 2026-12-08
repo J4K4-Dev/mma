@@ -313,7 +313,50 @@ func (s *Service) prepare(id identity.Identity, in NewRequest) (*Request, error)
 	default:
 		return nil, invalid("kind must be %q or %q", Session, Once)
 	}
+	r.Warnings = s.warnings(r)
 	return r, nil
+}
+
+// warnings applies the configured warning rules to each command or pattern
+// of r. A rule applies to a session pattern when some command matches both,
+// since the pattern allows that command. A rule whose program does not
+// resolve matches nothing.
+func (s *Service) warnings(r *Request) [][]string {
+	type rule struct {
+		p    scope.Pattern
+		text string
+	}
+	var rules []rule
+	for _, w := range s.Cfg.Warnings {
+		p := scope.Parse(w.Match)
+		prog, err := ResolveProgram(p[0], s.Cfg.Path)
+		if err != nil {
+			continue
+		}
+		rules = append(rules, rule{append(scope.Pattern{prog}, p[1:]...), w.Warning})
+	}
+	var out [][]string
+	found := false
+	add := func(match func(scope.Pattern) bool) {
+		var ws []string
+		for _, rl := range rules {
+			if match(rl.p) {
+				ws = append(ws, rl.text)
+			}
+		}
+		found = found || len(ws) > 0
+		out = append(out, ws)
+	}
+	for _, c := range r.Commands {
+		add(func(p scope.Pattern) bool { return p.Match(c) })
+	}
+	for _, a := range r.Allow {
+		add(func(p scope.Pattern) bool { return p.Overlaps(a) })
+	}
+	if !found {
+		return nil
+	}
+	return out
 }
 
 const codeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"

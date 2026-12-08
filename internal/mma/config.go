@@ -11,8 +11,11 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/J4K4-Dev/mma/internal/scope"
 )
 
 // DefaultConfigPath is where the root side reads its configuration.
@@ -78,6 +81,18 @@ type Config struct {
 	Units []string `toml:"units"`
 
 	Hooks []Hook `toml:"hooks"`
+
+	// Warnings attach the approver's own notes to the commands and session
+	// patterns they match. MMA ships with none.
+	Warnings []WarningRule `toml:"warnings"`
+}
+
+// WarningRule shows Warning under every one-shot command that Match matches
+// and every session pattern that allows such a command.
+type WarningRule struct {
+	// Match is a pattern in the --allow syntax, such as "docker volume rm **".
+	Match   string `toml:"match"`
+	Warning string `toml:"warning"`
 }
 
 // Defaults fills in every unset field.
@@ -147,6 +162,25 @@ func (c *Config) Validate() error {
 		for _, e := range h.Events {
 			if !knownEvents[e] {
 				return fmt.Errorf("hook %d: unknown event %q", i, e)
+			}
+		}
+	}
+	for i, w := range c.Warnings {
+		p := scope.Parse(w.Match)
+		if len(p) == 0 {
+			return fmt.Errorf("warning %d: empty match", i)
+		}
+		// The program is resolved per request; check the rest of the shape.
+		p = append(scope.Pattern{"/" + strings.TrimPrefix(p[0], "/")}, p[1:]...)
+		if err := p.Validate(); err != nil {
+			return fmt.Errorf("warning %d: %v", i, err)
+		}
+		if strings.TrimSpace(w.Warning) == "" {
+			return fmt.Errorf("warning %d: empty warning", i)
+		}
+		for _, r := range w.Warning {
+			if unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) {
+				return fmt.Errorf("warning %d: warning contains a control or formatting character", i)
 			}
 		}
 	}

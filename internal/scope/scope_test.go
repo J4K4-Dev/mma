@@ -71,6 +71,44 @@ func TestValidate(t *testing.T) {
 	}
 }
 
+func TestOverlaps(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want bool
+	}{
+		{"/d volume rm **", "/d **", true},
+		{"/d volume rm **", "/d volume rm *", true},
+		{"/d volume rm **", "/d volume ls", false},
+		{"/d volume rm **", "/e **", false},
+		// Arity: "docker *" allows one argument; the rule needs at least two.
+		{"/d volume rm **", "/d *", false},
+		{"/d volume rm **", "/d volume *", true}, // docker volume rm
+		{"/d volume rm * **", "/d volume *", false},
+		{"/d run *", "/d run x y", false},
+		{"/d run * **", "/d run x y", true},
+		// Globs on both sides.
+		{"/d r*", "/d *n", true},
+		{"/d a*", "/d b*", false},
+		{"/d a?c", "/d *c", true},
+		{`/d \*`, "/d a", false},
+		// A wildcard never matches an option, on either side.
+		{"/d run --privileged **", "/d run * **", false},
+		{"/d run --privileged **", "/d run **", true},
+		{"/d run -* **", "/d run * **", false},
+		{"/d x -*", "/d x ?*", false},
+		{"/d x a-*", "/d x *-b", true},
+	}
+	for _, c := range cases {
+		a, b := Parse(c.a), Parse(c.b)
+		if got := a.Overlaps(b); got != c.want {
+			t.Errorf("%q overlaps %q: got %v, want %v", c.a, c.b, got, c.want)
+		}
+		if got := b.Overlaps(a); got != c.want {
+			t.Errorf("%q overlaps %q: got %v, want %v", c.b, c.a, got, c.want)
+		}
+	}
+}
+
 func TestQuoteShowsWhatRuns(t *testing.T) {
 	cases := map[string]string{
 		"plain":           "plain",
