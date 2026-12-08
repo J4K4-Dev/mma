@@ -131,7 +131,7 @@ such; they do not separate callers (see [Identity](#identity)).
 ## Approver side
 
 ```sh
-mma grant                        # pending requests (full approval text) and open grants
+mma grant [--json]               # pending requests (full approval text) and open grants
 mma grant show K7Q2 [--json]
 mma grant ok K7Q2                # shows the request, asks you to type "yes"
 mma grant ok K7Q2 5 --hash sha256:…   # non-interactive: name the hash you were shown; 5 = minutes
@@ -141,25 +141,23 @@ mma grant log [LINES]            # the audit log
 ```
 
 `CODE` may be left out when exactly one request is pending. The approval text
-looks like this:
+starts with the status and the agent's label, then what runs, then the details:
 
 ```
-Request K7Q2: root session for 10 min, in /srv/ente
-  Label (written by the agent): "Restart and check the Ente containers"
-  Asked by: user agent, amp-thread T-01a24b0d-… (self-declared)
-  Allows, as root, commands matching:
-    /usr/bin/docker restart *
-    /usr/bin/docker logs --tail=* *
-  Hash: sha256:3481aa…
+Pending    Restart and check the Ente containers
+  allows /usr/bin/docker restart *
+         /usr/bin/docker logs --tail=* *
+  K7Q2 · root session for 10 min · in /srv/ente
+  by user agent · unverified: label, thread T-01a24b0d-…
+  sha256:3481aa…
 ```
 
-and for a pattern that is root in disguise:
-
-```
-  Allows, as root, commands matching:
-    /usr/bin/docker *
-  WARNING: /usr/bin/docker *: any docker subcommand, including "run -v /:/host --privileged"; this is effectively unscoped root
-```
+`by` lists what MMA checked itself: the Unix user and verified
+attributes such as a Tailscale node; everything under `unverified`, the label
+included, is the agent's word. Every other command's output (`status`, `wait`, `close`, the
+rest of `grant`, `decide`) uses the same layout. On a terminal the label is
+bold, the status colored, an unscoped session's "ANY command" red and the
+details dim. For scripts, `--json` prints the full request records instead.
 
 Commands are shown as POSIX shell would read them. Control characters, escape
 sequences, bidirectional and invisible Unicode characters appear as `$'\x1b'` or
@@ -201,13 +199,7 @@ with a space, use `?` or send the pattern as a JSON array with `mma request --js
 | `journalctl -u * **` | `journalctl -u nginx -n 50 --no-pager` | `journalctl -n 50` |
 | `systemctl restart nginx` | exactly that | anything else |
 
-MMA warns about patterns that are root in disguise, such as `docker *`,
-`docker run **`, `docker exec * **`, `systemctl *`, `systemctl edit *`, shells,
-interpreters, editors, pagers, `env`, `find`, `cp * *`, `apt-get install *` and
-other known tools, and about programs that run code from their working
-directory (`make`, `git`, `npm`, `pip`, `cargo`, `go` and other build tools),
-even with fixed arguments. One-shot commands get the same warnings. The list knows common tools; no warning does not prove a
-pattern is safe. MMA itself can never be the program of a pattern or a one-shot
+MMA itself can never be the program of a pattern or a one-shot
 command.
 
 ## Configuration
@@ -290,15 +282,15 @@ blocks the request. Use `user` to run a hook without root.
     "code": "K7Q2", "kind": "session", "label": "Restart and check the Ente containers",
     "identity": {"uid": 1001, "user": "agent", "attrs": [{"kind": "amp-thread", "value": "T-…", "verified": false}]},
     "allow": [["/usr/bin/docker", "restart", "*"]], "minutes": 10,
-    "created": 1796559318, "expires": 1796560218, "warnings": [],
+    "created": 1796559318, "expires": 1796560218,
     "hash": "sha256:…", "status": "pending", "…": "…"
   },
-  "prompt": "Request K7Q2: root session for 10 min\n  Label (written by the agent): …"
+  "prompt": "Pending    Restart and check the Ente containers\n  allows /usr/bin/docker restart *\n  …"
 }
 ```
 
 Show `prompt` as it is: it is the same approval text as on the command line,
-with the exact commands or patterns and the warnings. A hook that only notifies
+with the exact commands or patterns. A hook that only notifies
 is in [`examples/hooks/ntfy`](examples/hooks/ntfy).
 
 ### Decision API (in)
@@ -392,8 +384,8 @@ What it does not:
   including changing MMA, its state or its configuration. That is what
   unscoped means; the approval text says so.
 - **Some patterns are root in disguise** (`docker *`, `systemctl edit *`, an
-  editor, an interpreter). MMA warns about the ones it knows; the approver
-  decides.
+  editor, an interpreter). MMA does not judge commands; the approver reads the
+  exact commands and patterns and decides.
 - **Labels and self-declared identity are claims.** They are shown, marked as
   such, never trusted, and never keep one caller from another: threads of the
   same Unix user share their sessions unless a verified provider tells them
@@ -420,8 +412,8 @@ go test ./...
 go vet ./...
 ```
 
-The tests cover pattern matching and validation, the approval text (escapes,
-warnings), argument and label validation, the decision path (self-approval,
+The tests cover pattern matching and validation, the approval text (escapes),
+argument and label validation, the decision path (self-approval,
 hash binding, signed decisions, replay, tampering), expiry of requests,
 sessions and one-shot grants, run-once, per-caller scoping, the Tailscale
 identity against a forged process tree, and that nothing happens without an

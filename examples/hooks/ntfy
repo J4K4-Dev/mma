@@ -1,6 +1,6 @@
 #!/bin/sh
 # Example hook: push each new request to an ntfy topic, with the full
-# approval text (label, exact commands or patterns, warnings, hash).
+# approval text (label, exact commands or patterns, hash).
 #
 #   [[hooks]]
 #   events = ["request.created"]

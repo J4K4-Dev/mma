@@ -40,7 +40,7 @@ const usage = `usage, agent side (runs itself through sudo when not root):
   mma close                    end your sessions, withdraw your pending request
 
 usage, approver side (root, or a user listed in approvers through sudo):
-  mma grant                    pending requests and open grants
+  mma grant [--json]           pending requests and open grants
   mma grant show CODE [--json] what a request asks for
   mma grant ok [CODE] [MINUTES] [--hash HASH]
                                approve; asks for confirmation, or needs --hash when not on a terminal
@@ -330,13 +330,14 @@ func request(svc *mma.Service, cfg *mma.Config, id identity.Identity, cmd string
 	if err != nil {
 		return err
 	}
-	fmt.Print(r.Describe())
+	fmt.Print(r.Format(color))
 	hint := strings.ReplaceAll(cfg.ApproveHint, "{code}", r.Code)
-	fmt.Printf("An approver approves it with: %s\n", hint)
-	fmt.Printf("It expires in %s. Wait for the answer with: mma wait %s\n", cfg.RequestTTL.Duration, r.Code)
+	detail("waiting for an approver: "+hint, "expires in "+cfg.RequestTTL.Duration.String())
+	next := "mma wait " + r.Code + ", then mma exec COMMAND"
 	if r.Kind == mma.Once {
-		fmt.Printf("Then run it with: mma run %s\n", r.Code)
+		next = "mma wait " + r.Code + " && mma run " + r.Code
 	}
+	fmt.Println("  next   " + next)
 	return nil
 }
 
@@ -359,7 +360,8 @@ func wait(svc *mma.Service, key string, args []string) error {
 			time.Sleep(time.Second)
 			continue
 		case mma.WaitApproved:
-			fmt.Printf("request %s approved by %s: %s\n", r.Code, r.DecidedBy, timeLeft(r, svc.Now()))
+			headline(r.Status, r.Label)
+			detail(r.Code, "by "+r.DecidedBy, timeLeft(r, svc.Now()))
 			return nil
 		case mma.WaitRejected:
 			msg := fmt.Sprintf("request %s was rejected by %s", r.Code, r.DecidedBy)
@@ -395,19 +397,13 @@ func status(svc *mma.Service, key string) error {
 	}
 	now := svc.Now()
 	for _, r := range rs {
-		line := fmt.Sprintf("%s %s %s in %s: %q", r.Code, r.Kind, r.Status, scope.Quote(r.Cwd), r.Label)
+		headline(r.Status, r.Label)
+		fmt.Print(r.Scope(color))
+		parts := []string{r.Code, kind(r), "in " + scope.Quote(r.Cwd)}
 		if r.Open(now) {
-			line += ", " + timeLeft(r, now)
+			parts = append(parts, timeLeft(r, now))
 		}
-		fmt.Println(line)
-		if r.Status == mma.Approved && r.Kind == mma.Session {
-			if r.Unscoped() {
-				fmt.Println("    allows any command")
-			}
-			for _, p := range r.Allow {
-				fmt.Println("    allows " + p.String())
-			}
-		}
+		detail(parts...)
 	}
 	return nil
 }
@@ -421,7 +417,8 @@ func closeAll(svc *mma.Service, key string) error {
 		fmt.Println("nothing to close")
 	}
 	for _, r := range rs {
-		fmt.Printf("%s %s\n", r.Code, r.Status)
+		headline(r.Status, r.Label)
+		detail(r.Code)
 	}
 	return nil
 }
@@ -519,8 +516,14 @@ func grant(svc *mma.Service, cfg *mma.Config, args []string) error {
 		sub, args = args[0], args[1:]
 	}
 	switch sub {
-	case "", "list":
-		return grantList(svc)
+	case "", "list", "--json":
+		if sub == "--json" {
+			args = append(args, sub)
+		}
+		if len(args) > 1 || (len(args) == 1 && args[0] != "--json") {
+			return fail(2, "usage: mma grant [--json]")
+		}
+		return grantList(svc, len(args) == 1)
 	case "show":
 		if len(args) < 1 || len(args) > 2 || (len(args) == 2 && args[1] != "--json") {
 			return fail(2, "usage: mma grant show CODE [--json]")
@@ -532,7 +535,7 @@ func grant(svc *mma.Service, cfg *mma.Config, args []string) error {
 		if len(args) == 2 {
 			return json.NewEncoder(os.Stdout).Encode(r)
 		}
-		fmt.Print(r.Describe())
+		fmt.Print(r.Format(color))
 		return nil
 	case "ok":
 		var hash, code, minutes string
@@ -560,7 +563,7 @@ func grant(svc *mma.Service, cfg *mma.Config, args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Print(r.Describe())
+		fmt.Print(r.Format(color))
 		if hash == "" {
 			if !isTerminal(os.Stdin) {
 				return fail(2, "not on a terminal: confirm with --hash %s", r.Hash)
@@ -580,7 +583,8 @@ func grant(svc *mma.Service, cfg *mma.Config, args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Approved %s until %s UTC.\n", r.Code, time.Unix(r.Until, 0).UTC().Format("15:04:05"))
+		headline(r.Status, r.Label)
+		detail(r.Code, "until "+time.Unix(r.Until, 0).UTC().Format("15:04:05")+" UTC")
 		return nil
 	case "no":
 		code := ""
@@ -591,10 +595,11 @@ func grant(svc *mma.Service, cfg *mma.Config, args []string) error {
 		if err != nil {
 			return err
 		}
-		if _, err := svc.Decide(mma.Decision{Code: r.Code, Hash: r.Hash, Approve: false, By: by, ByUID: uid, Reason: strings.Join(args, " ")}); err != nil {
+		if r, err = svc.Decide(mma.Decision{Code: r.Code, Hash: r.Hash, Approve: false, By: by, ByUID: uid, Reason: strings.Join(args, " ")}); err != nil {
 			return err
 		}
-		fmt.Printf("Rejected %s.\n", r.Code)
+		headline(r.Status, r.Label)
+		detail(r.Code)
 		return nil
 	case "revoke":
 		code := ""
@@ -610,11 +615,13 @@ func grant(svc *mma.Service, cfg *mma.Config, args []string) error {
 		}
 		if len(rs) == 0 {
 			fmt.Println("nothing approved to revoke")
+			return nil
 		}
 		for _, r := range rs {
-			fmt.Printf("Revoked %s (%s).\n", r.Code, r.Label)
+			headline(r.Status, r.Label)
+			detail(r.Code)
 		}
-		fmt.Println("Commands that are already running keep running.")
+		detail("commands that are already running keep running")
 		return nil
 	case "log":
 		n := 40
@@ -654,22 +661,36 @@ func pick(svc *mma.Service, code string) (*mma.Request, error) {
 	return nil, fmt.Errorf("%d requests are pending, name the code. See: mma grant", len(pending))
 }
 
-func grantList(svc *mma.Service) error {
+func grantList(svc *mma.Service, asJSON bool) error {
 	rs, err := svc.List()
 	if err != nil {
 		return err
 	}
 	now := svc.Now()
+	if asJSON {
+		out := []*mma.Request{}
+		for _, r := range rs {
+			if r.Status == mma.Pending || r.Open(now) {
+				out = append(out, r)
+			}
+		}
+		return json.NewEncoder(os.Stdout).Encode(out)
+	}
 	found := false
 	for _, r := range rs {
 		switch {
 		case r.Status == mma.Pending:
 			found = true
-			fmt.Print(r.Describe())
-			fmt.Printf("  Asked %s ago, expires in %s.\n\n", now.Sub(time.Unix(r.Created, 0)).Truncate(time.Second), time.Unix(r.Expires, 0).Sub(now).Truncate(time.Second))
+			fmt.Print(r.Format(color))
+			detail("asked "+now.Sub(time.Unix(r.Created, 0)).Truncate(time.Second).String()+" ago", "expires in "+time.Unix(r.Expires, 0).Sub(now).Truncate(time.Second).String())
+			fmt.Println()
 		case r.Open(now):
 			found = true
-			fmt.Printf("Approved %s (%s, by %s): %q, %s left. Asked by %s.\n\n", r.Code, r.Kind, r.DecidedBy, r.Label, time.Unix(r.Until, 0).Sub(now).Truncate(time.Second), r.Identity.String())
+			headline(r.Status, r.Label)
+			fmt.Print(r.Scope(color))
+			detail(r.Code, kind(r), "approved by "+r.DecidedBy, time.Unix(r.Until, 0).Sub(now).Truncate(time.Second).String()+" left")
+			detail("asked by " + strings.Join(r.Identity.Checked(), ", "))
+			fmt.Println()
 		}
 	}
 	if !found {
@@ -689,7 +710,8 @@ func decide(svc *mma.Service) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("%s %s by %s\n", r.Code, r.Status, r.DecidedBy)
+	headline(r.Status, r.Label)
+	detail(r.Code, "by "+r.DecidedBy)
 	return nil
 }
 
@@ -786,7 +808,7 @@ func sign(args []string) error {
 	if r.Hash == "" || r.Hash != r.ComputeHash() {
 		return errors.New("the request's hash does not match its contents; not signing")
 	}
-	fmt.Fprint(os.Stderr, r.Describe())
+	fmt.Fprint(os.Stderr, r.Format(isTerminal(os.Stderr)))
 	d := mma.SignedDecision{Code: r.Code, Hash: r.Hash, Decision: args[2], Approver: args[1]}
 	if len(args) == 4 {
 		if d.Minutes, err = strconv.Atoi(args[3]); err != nil {

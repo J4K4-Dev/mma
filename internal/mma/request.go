@@ -71,7 +71,6 @@ type Request struct {
 	Minutes  int             `json:"minutes,omitempty"`
 	Created  int64           `json:"created"`
 	Expires  int64           `json:"expires"`
-	Warnings []string        `json:"warnings,omitempty"`
 	// Seq orders requests made within the same second; it is not shown.
 	Seq int64 `json:"seq"`
 	// Hash covers everything the approver is shown. Decisions name it, and a
@@ -119,39 +118,87 @@ func (r *Request) Open(now time.Time) bool {
 }
 
 // Describe is the text an approver sees. Every approval channel shows it.
-func (r *Request) Describe() string {
+func (r *Request) Describe() string { return r.Format(false) }
+
+// Format is Describe, with bold, red and dim when color is true. The agent's
+// label is the headline, what runs follows, and the details (code, directory,
+// who asked, hash) come last.
+func (r *Request) Format(color bool) string {
 	var b strings.Builder
+	b.WriteString(Headline(color, r.Status, r.Label) + "\n")
+	b.WriteString(r.Scope(color))
+	detail := func(s string) { b.WriteString("  " + Paint(color, "2", s) + "\n") }
 	switch r.Kind {
 	case Session:
-		fmt.Fprintf(&b, "Request %s: root session for %d min, in %s\n", r.Code, r.Minutes, scope.Quote(r.Cwd))
+		detail(fmt.Sprintf("%s · root session for %d min · in %s", r.Code, r.Minutes, scope.Quote(r.Cwd)))
 	case Once:
-		fmt.Fprintf(&b, "Request %s: run once, in %s\n", r.Code, scope.Quote(r.Cwd))
+		detail(fmt.Sprintf("%s · run once as root · in %s", r.Code, scope.Quote(r.Cwd)))
 	}
-	fmt.Fprintf(&b, "  Label (written by the agent): %s\n", quoteLabel(r.Label))
-	fmt.Fprintf(&b, "  Asked by: %s\n", r.Identity.String())
-	switch {
-	case r.Kind == Once:
-		b.WriteString("  Commands, as root, in this order:\n")
-		for i, c := range r.Commands {
-			fmt.Fprintf(&b, "    %d. %s\n", i+1, scope.Command(c))
-		}
-	case r.Unscoped():
-		b.WriteString("  Allows: ANY command as root (unscoped session)\n")
-	default:
-		b.WriteString("  Allows, as root, commands matching:\n")
-		for _, p := range r.Allow {
-			fmt.Fprintf(&b, "    %s\n", p.String())
-		}
-	}
-	for _, w := range r.Warnings {
-		fmt.Fprintf(&b, "  WARNING: %s\n", w)
-	}
-	fmt.Fprintf(&b, "  Hash: %s\n", r.Hash)
+	claimed := append([]string{"label"}, r.Identity.Claimed()...)
+	detail("by " + strings.Join(r.Identity.Checked(), ", ") + " · unverified: " + strings.Join(claimed, ", "))
+	detail(r.Hash)
 	return b.String()
 }
 
-func quoteLabel(s string) string {
-	return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
+// Scope is the "runs" or "allows" lines of Format: what the request lets the
+// agent run as root.
+func (r *Request) Scope(color bool) string {
+	var b strings.Builder
+	line := func(name, value string) { fmt.Fprintf(&b, "  %-7s%s\n", name, value) }
+	switch {
+	case r.Kind == Once:
+		for i, c := range r.Commands {
+			name, prefix := "", ""
+			if i == 0 {
+				name = "runs"
+			}
+			if len(r.Commands) > 1 {
+				prefix = fmt.Sprintf("%d. ", i+1)
+			}
+			line(name, prefix+scope.Command(c))
+		}
+	case r.Unscoped():
+		line("allows", Paint(color, "1;31", "ANY command"))
+	default:
+		for i, p := range r.Allow {
+			name := ""
+			if i == 0 {
+				name = "allows"
+			}
+			line(name, p.String())
+		}
+	}
+	return b.String()
+}
+
+var statusColor = map[Status]string{
+	Pending:  "1;33",
+	Approved: "1;32",
+	Rejected: "1;31",
+	Revoked:  "1;31",
+}
+
+// Headline is the first line people see for a request, such as
+// "Pending    Restart nginx": the status, then the agent's label in bold.
+func Headline(color bool, st Status, label string) string {
+	word := string(st)
+	if word != "" {
+		word = strings.ToUpper(word[:1]) + word[1:]
+	}
+	c, ok := statusColor[st]
+	if !ok {
+		c = "2"
+	}
+	return Paint(color, c, fmt.Sprintf("%-10s", word)) + " " + Paint(color, "1", label)
+}
+
+// Paint wraps s in the ANSI style code (such as "1" for bold, "2" for dim)
+// when color is true.
+func Paint(color bool, code, s string) string {
+	if !color {
+		return s
+	}
+	return "\033[" + code + "m" + s + "\033[0m"
 }
 
 var codeRE = regexp.MustCompile(`^[A-HJ-NP-Z2-9]{4}$`)

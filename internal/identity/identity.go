@@ -58,6 +58,43 @@ func (id Identity) String() string {
 	return strings.Join(parts, ", ")
 }
 
+// Checked is the identity for people, as far as MMA checked it: the Unix
+// user and the verified attributes.
+func (id Identity) Checked() []string {
+	out := []string{"user " + id.User}
+	for _, a := range id.Attrs {
+		if a.Verified {
+			out = append(out, attrName(a.Kind)+" "+a.Value)
+		}
+	}
+	return out
+}
+
+// Claimed is the self-declared attributes for people.
+func (id Identity) Claimed() []string {
+	var out []string
+	for _, a := range id.Attrs {
+		if !a.Verified {
+			out = append(out, attrName(a.Kind)+" "+a.Value)
+		}
+	}
+	return out
+}
+
+func attrName(kind string) string {
+	switch kind {
+	case "tailscale":
+		return "tailscale node"
+	case "tailscale-host":
+		return "host"
+	case "amp-thread":
+		return "thread"
+	case "label":
+		return "agent"
+	}
+	return kind
+}
+
 // Get returns the value of the first attribute of a kind.
 func (id Identity) Get(kind string) string {
 	for _, a := range id.Attrs {

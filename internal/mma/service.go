@@ -289,10 +289,6 @@ func (s *Service) prepare(id identity.Identity, in NewRequest) (*Request, error)
 				return nil, err
 			}
 			r.Allow = append(r.Allow, p)
-			r.Warnings = append(r.Warnings, scope.Warnings(p)...)
-		}
-		if r.Unscoped() {
-			r.Warnings = append(r.Warnings, "unscoped: the agent may run any command as root, including ones that change MMA itself")
 		}
 	case Once:
 		if len(in.Allow) > 0 || in.Minutes != 0 {
@@ -313,7 +309,6 @@ func (s *Service) prepare(id identity.Identity, in NewRequest) (*Request, error)
 				return nil, err
 			}
 			r.Commands = append(r.Commands, argv)
-			r.Warnings = append(r.Warnings, scope.CommandWarnings(argv)...)
 		}
 	default:
 		return nil, invalid("kind must be %q or %q", Session, Once)
@@ -383,7 +378,7 @@ func (s *Service) Create(id identity.Identity, in NewRequest) (*Request, error) 
 		r.Expires = now.Add(s.Cfg.RequestTTL.Duration).Unix()
 		r.Status = Pending
 		r.Hash = r.ComputeHash()
-		extra := map[string]any{"minutes": r.Minutes, "warnings": r.Warnings, "cwd": r.Cwd}
+		extra := map[string]any{"minutes": r.Minutes, "cwd": r.Cwd}
 		if r.Kind == Once {
 			extra["commands"] = r.Commands
 		} else {

@@ -169,7 +169,7 @@ func TestUnscopedSession(t *testing.T) {
 	if r.Minutes != 5 {
 		t.Fatalf("default minutes = %d", r.Minutes)
 	}
-	if !strings.Contains(r.Describe(), "ANY command") || len(r.Warnings) == 0 {
+	if !strings.Contains(r.Describe(), "ANY command") {
 		t.Fatalf("unscoped session not flagged:\n%s", r.Describe())
 	}
 	e.approve(r, 0)
@@ -539,18 +539,6 @@ func TestSessionCwdBound(t *testing.T) {
 	}
 	if _, err := e.svc.Create(e.agent, NewRequest{Kind: Session, Label: "x", Cwd: "rel"}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("relative session cwd: %v", err)
-	}
-}
-
-// One-shot commands get warnings, too.
-func TestOnceWarnings(t *testing.T) {
-	e := newEnv(t)
-	if err := os.WriteFile(e.path("make"), []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	r := e.create(NewRequest{Kind: Once, Label: "x", Commands: [][]string{{"make", "install"}}, Cwd: "/srv"})
-	if len(r.Warnings) == 0 || !strings.Contains(r.Describe(), "WARNING") {
-		t.Fatalf("no warning for a one-shot make:\n%s", r.Describe())
 	}
 }
 

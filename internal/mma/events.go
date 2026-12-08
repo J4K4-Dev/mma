@@ -37,7 +37,7 @@ type Event struct {
 	// decision must name.
 	Request *Request `json:"request"`
 	// Prompt is the approval text: show it as it is, it includes the exact
-	// commands or patterns and the warnings next to the agent's label.
+	// commands or patterns next to the agent's label.
 	Prompt string `json:"prompt,omitempty"`
 	// Argv and Exit describe a command for command events.
 	Argv []string `json:"argv,omitempty"`
