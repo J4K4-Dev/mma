@@ -75,7 +75,8 @@ type Request struct {
 	// Allow[i] (session), fixed when the request is made. They come from the
 	// approver's configuration, not the agent, and are outside the hash: they
 	// change neither what an approval covers nor what runs.
-	Warnings [][]string `json:"warnings,omitempty"`
+	// The key is not "warnings": MMA before 25a2d23 wrote a list of strings there.
+	Warnings [][]string `json:"rule_warnings,omitempty"`
 	// Seq orders requests made within the same second; it is not shown.
 	Seq int64 `json:"seq"`
 	// Hash covers everything the approver is shown. Decisions name it, and a

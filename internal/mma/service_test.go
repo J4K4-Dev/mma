@@ -662,3 +662,22 @@ func TestStateDirTrusted(t *testing.T) {
 		}
 	}
 }
+
+// Requests that MMA before 25a2d23 saved, with "warnings" as a list of
+// strings, still load: one unreadable file would fail every command.
+func TestOldWarningsLoad(t *testing.T) {
+	e := newEnv(t)
+	r := e.create(NewRequest{Kind: Once, Label: "x", Commands: [][]string{{"docker", "ps"}}})
+	p := filepath.Join(e.svc.Cfg.StateDir, "requests", r.Code+".json")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b = []byte(strings.Replace(string(b), "{", `{"warnings": ["/usr/bin/docker ps: old warning"],`, 1))
+	if err := os.WriteFile(p, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.List(); err != nil {
+		t.Fatal(err)
+	}
+}
